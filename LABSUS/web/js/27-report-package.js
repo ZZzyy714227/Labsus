@@ -26,16 +26,19 @@
 
   /* 物理边界（越界一律拒绝，不做静默夹紧） */
   const BOUNDS = {
-    "springs.front.kSNmm": [15, 60],
-    "springs.rear.kSNmm": [12, 60],
-    "arb.front.dNmPerDeg": [0, 900],
-    "arb.rear.dNmPerDeg": [0, 900],
+    /* 2026-11-24 按四车型真实预设校准：kS 36(kS baja)~140(gt3 rear)、ARB 0~28、
+       质量 230(fsae)~1350(gt3_sport)、hcg 270~450 —— 边界要覆盖全部车型，
+       否则默认车（前簧 105 N/mm）自己都过不了校验。 */
+    "springs.front.kSNmm": [15, 250],
+    "springs.rear.kSNmm": [12, 250],
+    "arb.front.dMm": [0, 45],
+    "arb.rear.dMm": [0, 45],
     "damperClicks": [0, 11],
-    "tire.pressures": [120, 240],
-    "mass.mTotalKg": [200, 380],
-    "mass.mSprungKg": [150, 330],
-    "mass.hcgMm": [240, 420],
-    "hardpoints": [-400, 400]
+    "tire.pressures": [80, 260],
+    "mass.mTotalKg": [150, 1600],
+    "mass.mSprungKg": [100, 1500],
+    "mass.hcgMm": [200, 600],
+    "hardpoints": [-900, 900]
   };
 
   const UNITS = { length: "mm", force: "N", angle: "deg", mass: "kg", speed: "m/s", freq: "Hz" };

@@ -26,7 +26,8 @@ const { ctx } = loadStage([
   '24-fsae-arena.js',
   '26-report-charts.js',
   '25-full-report.js',
-  '27-report-package.js'
+  '27-report-package.js',
+  '28-ai-loop.js'
 ]);
 
 (async () => {
@@ -67,6 +68,16 @@ const { ctx } = loadStage([
   assert(_all.length >= 10, `全量图表总数 >= 10 (${_all.length})`);
   assert(_all.every(c => c && c.data && Array.isArray(c.data.series)), '每张图都带原始数据（JSON 可导出）');
   assert(rep.vehicle.perfTiers !== undefined && rep.vehicle.workshop, '档位/工坊快照已采集');
+
+  /* 闭环层（P3/P4）集成：AI_LOOP 已加载 + 白名单/边界校验真的生效 */
+  const _an = ctx.REPORT_PACKAGE.build(rep).analysis;
+  assert(ctx.AI_LOOP && typeof ctx.AI_LOOP.validate === 'function', 'AI_LOOP 已加载（闭环层）');
+  assert(ctx.AI_LOOP.validate({ schema: 'LABSUS_PROPOSAL_V1', basedOn: _an.hash,
+    changes: [{ path: 'springs.front.kSNmm', value: 26 }] }, _an).ok === true, '合法 AI 方案通过校验');
+  assert(ctx.AI_LOOP.validate({ schema: 'LABSUS_PROPOSAL_V1', basedOn: _an.hash,
+    changes: [{ path: 'tireTier', value: 5 }] }, _an).ok === false, '档位方案被拒绝（白名单生效）');
+  assert(ctx.AI_LOOP.validate({ schema: 'LABSUS_PROPOSAL_V1', basedOn: 'STALE',
+    changes: [{ path: 'springs.front.kSNmm', value: 26 }] }, _an).ok === false, 'basedOn 不符被拒绝（防方案错配）');
 
   console.log('\n========================================');
   console.log(`Full Report Tests: ${passed} passed, ${failed} failed`);

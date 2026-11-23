@@ -94,7 +94,7 @@ python LABSUS/engine/server.py   # API 文档：http://127.0.0.1:8001/docs
 cd LABSUS
 
 # 一键运行全量门禁（退出码非零即失败）
-python tools/gates/check_all.py           # 40 项：ruff / pytest / 32 套 node / 双对拍 / 溯源 / 文档 / 基线
+python tools/gates/check_all.py           # 45 项：ruff / pytest / 37 套 node / 双对拍 / 溯源 / 文档 / 基线
 python tools/gates/check_all.py --quick   # 5 项秒级检查（ruff / 角色审计 / 溯源 / 文档 / 基线）
 
 # 独立验证入口
@@ -152,8 +152,9 @@ LABSUS/                           # 工程代码根
 │   │   ├── 24-fsae-arena.js      # 大学生方程式动态赛场（75m 加速 / 八字绕环 / 单圈赛组合）
 │   │   ├── 25-full-report.js     # 一键全量分析与终极数据报告（K&C + 全台架 + FSAE + AI Markdown/JSON）
 │   │   ├── 26-report-charts.js   # 报告图表层（chart spec → canvas → PNG，数据与绘图分离）
-│   │   └── 27-report-package.js  # 标准交付层（自包含 HTML / ANALYSIS_V2 JSON / AI 提示词三件套）
-│   └── test/                     # 前端 32 套回归 + physics_audit + 双端对拍
+│   │   ├── 27-report-package.js  # 标准交付层（自包含 HTML / ANALYSIS_V2 JSON / AI 提示词三件套）
+│   │   └── 28-ai-loop.js         # AI 回灌闭环（PROPOSAL_V1 校验/白名单/边界 → diff → 原子应用 → 复跑对比/回滚）
+│   └── test/                     # 前端 37 套回归 + physics_audit + 双端对拍
 ├── engine/                       # Python FastAPI 数值计算引擎
 │   ├── server.py                 # FastAPI 入口服务 (:8001)
 │   ├── src/                      # 求解器源码 (K&C / 衬套 / Pacejka / 瞬态)

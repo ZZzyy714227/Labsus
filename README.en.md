@@ -94,7 +94,7 @@ All test suites run from `LABSUS/` using zero-npm Node `vm` sandboxes plus dual 
 cd LABSUS
 
 # Run every gate in one command (non-zero exit on failure)
-python tools/gates/check_all.py           # 40 checks: ruff / pytest / 32 node suites / dual parity / provenance / docs / baselines
+python tools/gates/check_all.py           # 45 checks: ruff / pytest / 37 node suites / dual parity / provenance / docs / baselines
 python tools/gates/check_all.py --quick   # 5 sub-second checks (ruff / module-roles / provenance / docs / baselines)
 
 # Individual entry points
@@ -152,8 +152,9 @@ LABSUS/                           # Engineering root
 │   │   ├── 24-fsae-arena.js      # Formula Student dynamic arena (75m Accel / Fig-8 Skidpad / Autocross)
 │   │   ├── 25-full-report.js     # One-click full analysis & AI-ready Markdown/JSON ultimate report
 │   │   ├── 26-report-charts.js   # Report chart layer (chart spec → canvas → PNG, data/plot separated)
-│   │   └── 27-report-package.js  # Delivery layer (self-contained HTML / ANALYSIS_V2 JSON / AI prompt)
-│   └── test/                     # 32 regression suites + physics_audit + dual parity
+│   │   ├── 27-report-package.js  # Delivery layer (self-contained HTML / ANALYSIS_V2 JSON / AI prompt)
+│   │   └── 28-ai-loop.js         # AI closed loop (PROPOSAL_V1 validation → diff → atomic apply → re-run/rollback)
+│   └── test/                     # 37 regression suites + physics_audit + dual parity
 ├── engine/                       # Python FastAPI numerical engine
 │   ├── server.py                 # FastAPI server entry (:8001)
 │   ├── src/                      # Solvers (K&C / Bushing / Pacejka / Transient)

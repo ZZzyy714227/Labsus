@@ -922,6 +922,13 @@
         .fr-kv{display:flex;justify-content:space-between;font-size:11.5px;padding:3px 0;color:#8b949e;font-family:monospace;gap:8px}
         .fr-kv b{color:#e6edf3;text-align:right}
         .fr-insight{background:rgba(56,139,253,0.1);border-left:3px solid #58a6ff;padding:8px 12px;border-radius:4px;font-size:12px;line-height:1.55;margin-bottom:6px;color:#e6edf3}
+        .fr-ai{margin:6px 0 2px}
+        .fr-ai textarea{width:100%;min-height:110px;margin:6px 0;background:#0e1520;color:#dbe6f3;
+          border:1px solid #30363d;border-radius:6px;padding:8px;font:12px/1.5 ui-monospace,monospace;resize:vertical}
+        .fr-ai .err{color:#ef7b7b;font-size:12px;margin:4px 0}
+        .fr-ai table,.fr-compare{width:100%;border-collapse:collapse;font-size:12px;margin:6px 0}
+        .fr-ai th,.fr-ai td,.fr-compare th,.fr-compare td{border-bottom:1px solid #21262d;padding:3px 6px;text-align:left}
+        .fr-ai-verdict{margin:6px 0;color:#79c0ff;font-size:12px}
         .fr-pre{width:100%;height:100%;min-height:460px;background:#010409;border:1px solid #30363d;border-radius:8px;padding:14px;color:#c9d1d9;font:12px/1.55 monospace;resize:none;box-sizing:border-box}
       `;
       document.head.appendChild(st);
@@ -955,6 +962,19 @@
             <div class="fr-prog-bar"><div class="fr-prog-fill" id="frProgFill"></div></div>
             <div class="fr-prog-txt" id="frProgTxt">准备就绪</div>
           </div>
+          <div class="fr-ai">
+            <button class="fr-btn ai" id="frAiToggleBtn">🧠 导入 AI 优化方案（闭环）</button>
+            <div id="frAiPanel" style="display:none">
+              <textarea id="frAiInput" spellcheck="false" placeholder="把 AI 返回的 LABSUS_PROPOSAL_V1 JSON 粘贴到这里（支持 json 围栏与前后解释文字）"></textarea>
+              <div class="fr-actions">
+                <button class="fr-btn" id="frAiCheckBtn">① 校验并预览</button>
+                <button class="fr-btn pri" id="frAiApplyBtn">② 应用并复跑</button>
+                <button class="fr-btn" id="frAiRollbackBtn">↺ 回滚上一轮</button>
+              </div>
+              <div id="frAiPreview"></div>
+              <div id="frAiResult"></div>
+            </div>
+          </div>
           <div class="fr-tabs">
             <button class="fr-tab on" data-frtab="summary">📊 工程诊断总览</button>
             <button class="fr-tab" data-frtab="markdown">🤖 AI Markdown 原文</button>
@@ -970,6 +990,17 @@
       modal.querySelector("#frExportMdBtn").onclick = () => downloadText("md");
       modal.querySelector("#frExportJsonBtn").onclick = () => downloadText("json");
       modal.querySelector("#frExportHtmlBtn").onclick = () => downloadText("html");
+      const aiTg = modal.querySelector("#frAiToggleBtn");
+      if (aiTg) aiTg.onclick = () => {
+        const p = modal.querySelector("#frAiPanel");
+        if (p) p.style.display = (p.style.display === "none" || !p.style.display) ? "block" : "none";
+      };
+      const aiCheck = modal.querySelector("#frAiCheckBtn");
+      if (aiCheck) aiCheck.onclick = () => aiCheckProposal();
+      const aiApply = modal.querySelector("#frAiApplyBtn");
+      if (aiApply) aiApply.onclick = () => aiApplyProposal();
+      const aiRoll = modal.querySelector("#frAiRollbackBtn");
+      if (aiRoll) aiRoll.onclick = () => aiRollbackRound();
       modal.querySelectorAll(".fr-tab").forEach(btn => {
         btn.onclick = () => {
           _activeTab = btn.dataset.frtab;
@@ -1117,6 +1148,92 @@
     a.download = `LABSUS_FullReport_${(_lastReport.vehicle && _lastReport.vehicle.vehicleType) || "car"}${suffix}_${Date.now()}.${ext}`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+  }
+
+  /* --------------------------------------------------------------------------
+   * AI 回灌闭环（P3/P4）：解析 → 校验预览 → 人确认 → 应用 → 复跑 → 对比 → 回滚
+   * -------------------------------------------------------------------------- */
+  let _pendingProposal = null, _pendingAnalysis = null;
+
+  function _loopAnalysis() {
+    const pkg = _pkg();
+    if (pkg && pkg.analysis) return pkg.analysis;
+    if (typeof REPORT_PACKAGE !== "undefined" && REPORT_PACKAGE && REPORT_PACKAGE.toAnalysis && _lastReport) {
+      const a = REPORT_PACKAGE.toAnalysis(_lastReport);
+      a.hash = REPORT_PACKAGE.hash(a);
+      return a;
+    }
+    return null;
+  }
+
+  function _aiEl(id) { return (typeof document !== "undefined") ? document.getElementById(id) : null; }
+
+  function _fmtCmp(v) {
+    if (v == null || typeof v !== "number" || !isFinite(v)) return "—";
+    const a = Math.abs(v);
+    return a >= 100 ? v.toFixed(0) : (a >= 10 ? v.toFixed(1) : (a >= 1 ? v.toFixed(2) : v.toFixed(3)));
+  }
+
+  function _compareHTML(cmp) {
+    if (!cmp) return "";
+    const rows = cmp.rows.map(r => '<tr><td>' + r.label + '</td><td>' + _fmtCmp(r.from) +
+      '</td><td>' + _fmtCmp(r.to) + '</td><td>' + (r.delta == null ? "—" : (r.delta > 0 ? "+" : "") + _fmtCmp(Math.abs(r.delta))) +
+      '</td><td>' + r.verdict + '</td></tr>').join("");
+    return '<table class="fr-compare"><thead><tr><th>指标</th><th>改前</th><th>改后</th><th>Δ</th><th>判定</th></tr></thead><tbody>' +
+      rows + '</tbody></table><div class="fr-ai-verdict">本轮：改善 ' + cmp.improved + ' 项 / 变差 ' + cmp.worsened + ' 项 · ' +
+      (cmp.verdict === "overall-better" ? "✅ 整体变好" : (cmp.verdict === "overall-worse" ? "⚠ 整体变差" : "≈ 基本持平")) + '</div>';
+  }
+
+  function aiCheckProposal() {
+    if (typeof AI_LOOP === "undefined") return;
+    const pv = _aiEl("frAiPreview"), ta = _aiEl("frAiInput");
+    const parsed = AI_LOOP.parse(ta ? ta.value : "");
+    _pendingAnalysis = _loopAnalysis();
+    if (!parsed.ok) {
+      _pendingProposal = null;
+      if (pv) pv.innerHTML = '<div class="err">✖ ' + parsed.errors.join("；") + '</div>';
+      return;
+    }
+    const v = AI_LOOP.validate(parsed.proposal, _pendingAnalysis || {});
+    _pendingProposal = v.ok ? parsed.proposal : null;
+    if (pv) pv.innerHTML = AI_LOOP.previewHTML(parsed.proposal, _pendingAnalysis || {});
+    updateModalProgress(100, v.ok ? "✅ 方案校验通过：" + v.accepted.length + " 条待应用（点 ② 应用并复跑）"
+                                  : "✖ 方案校验未通过（整份不会应用，见预览）");
+  }
+
+  async function aiApplyProposal() {
+    if (typeof AI_LOOP === "undefined") return;
+    const box = _aiEl("frAiResult");
+    if (!_pendingProposal) { if (box) box.innerHTML = '<div class="err">✖ 请先点「① 校验并预览」</div>'; return; }
+    const n = (_pendingProposal.changes || []).length;
+    if (typeof confirm === "function" && !confirm("将应用 " + n + " 条参数变更，并自动复跑全量分析（约 5 s）。\n确认应用？")) return;
+    updateModalProgress(5, "🧠 应用 AI 方案…");
+    const res = await AI_LOOP.runRound(_pendingProposal, _pendingAnalysis, {
+      onProgress: (p, t) => updateModalProgress(p, t)
+    });
+    if (!res.ok) { if (box) box.innerHTML = '<div class="err">✖ ' + res.error + '</div>'; return; }
+    _lastReport = res.after || _lastReport;
+    renderModalContent(_lastReport);
+    if (box) {
+      box.innerHTML = '<div class="fr-ai-result">' + _compareHTML(res.compare) +
+        '<div class="fr-ai-verdict">✅ 已应用 ' + (res.apply ? res.apply.applied.length : 0) +
+        ' 条并复跑；第 ' + (res.historyRecord ? res.historyRecord.iteration : "?") +
+        ' 轮已存档（可回滚）。</div></div>';
+    }
+    updateModalProgress(100, "✅ 闭环完成：参数已应用 + 全量分析已复跑");
+  }
+
+  function aiRollbackRound() {
+    if (typeof AI_LOOP === "undefined") return;
+    const box = _aiEl("frAiResult");
+    const h = AI_LOOP.historyList();
+    if (!h.length || !h[0].snapshot) { if (box) box.innerHTML = '<div class="err">✖ 没有可回滚的轮次</div>'; return; }
+    if (typeof confirm === "function" && !confirm("回滚到上一轮应用前的参数，并重新复跑分析？")) return;
+    const ok = AI_LOOP.restore(h[0].snapshot);
+    AI_LOOP.historyPush({ ts: new Date().toISOString(), rolledBackTo: h[0].ts, changes: [], compare: null });
+    if (box) box.innerHTML = ok ? '<div class="fr-ai-verdict">↺ 已回滚到上一轮快照，正在复跑…</div>'
+                              : '<div class="err">✖ 回滚失败（快照不可用）</div>';
+    if (ok) runFromUI();
   }
 
   function bindTopButton() {
