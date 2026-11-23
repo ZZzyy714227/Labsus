@@ -58,14 +58,18 @@ const rep = {
     mTotalKg: 300, mSprungKg: 240, hcgMm: 300,
     front: { kSNmm: 30, cRNsmm: 1.8, arbMm: 12, tire: { Fy0: 6650, W: 175 }, hp: { UCA_in: { x: -120, y: 150, z: 250 } } },
     rear: { kSNmm: 32, cRNsmm: 1.9, arbMm: 10, tire: { Fy0: 7000, W: 190 }, hp: { UCA_in: { x: -130, y: 160, z: 260 } } },
-    perfTiers: { tire: 'T5', power: 'P5' }, workshop: { tire: null, powerSpec: { architecture: 'ice' } },
+    perfTiers: { tire: { id: 5 }, power: { id: 5 } }, pressures: { front: 160, rear: 165 },
+    workshop: { tire: null, powerSpec: { architecture: 'ice' } },
   },
   staticKC: {
     overallScore: 72.4,
     dimScores: { 几何: 80, 刚度: 70, 平顺: 60, 操稳: 75, 纵向: 68, 综合: 72 },
     counts: { good: 12, warn: 7, bad: 2, total: 21 },
-    charts: [ctx.CHART.line({ title: 'Camber vs 轮跳', unit: 'deg', xLabel: 'mm', yLabel: 'deg',
-      x: [0, 10, 20], series: [{ name: '前轴', y: [0, -0.1, -0.2] }] })],
+    charts: [
+      ctx.CHART.radar({ title: '六维评价雷达', axes: ['a', 'b', 'c'], values: [90, 62, 30] }),
+      ctx.CHART.line({ title: 'Camber vs 轮跳', unit: 'deg', xLabel: 'mm', yLabel: 'deg',
+        x: [0, 10, 20], series: [{ name: '前轴', y: [0, -0.1, -0.2] }] }),
+    ],
   },
   ride: { step: { t63Ms: 28 }, charts: [ctx.CHART.line({ title: '阶跃响应', unit: 'mm', x: [0, 1], series: [{ name: 'Z', y: [0, 1] }] })] },
   lateral: { rollGradientDegPerG: 0.45, charts: [] },
@@ -92,7 +96,13 @@ assert(A.editable.indexOf('tireTier') < 0, '白名单不含档位（tireTier 不
 assert(A.bounds && A.bounds['springs.front.kSNmm'][0] === 15, 'JSON 带边界');
 assert(A.sections.length >= 7, 'sections 覆盖 7 个分析面（' + A.sections.length + '）');
 const kcSec = A.sections.find(s => s.id === 'kc');
-assert(kcSec && kcSec.charts.length === 1 && kcSec.charts[0].data.x.length === 3, 'K&C 图表原始数据保留在 JSON');
+assert(kcSec && kcSec.charts.length === 2, 'K&C 图表数量正确（雷达 + 曲线）');
+const radarC = kcSec.charts.find(c => c.type === 'radar');
+assert(radarC && Array.isArray(radarC.values) && radarC.values.length === 3, '雷达图 axes/values 不丢失（修：导出前只带空 data）');
+assert(radarC && radarC.axes.length === 3, '雷达图轴标签保留');
+const lineC = kcSec.charts.find(c => c.type === 'line');
+assert(lineC && lineC.data.x.length === 3, '曲线图原始数据保留在 JSON');
+assert(A.setup.pressures && A.setup.pressures.front === 160, 'setup 带胎压（AI 需要知道当前压力）');
 assert(kcSec && kcSec.metrics && kcSec.metrics.overallScore === 72.4, 'metrics 保留（不含大数组）');
 assert(!js.includes('data:image/png'), 'JSON 不内嵌 PNG（体积可控，数据与渲染分离）');
 /* hash 稳定性：同一输入两次一致；改参数会变 */
@@ -117,6 +127,7 @@ assert(md.includes('不得修改轮胎档/动力档'), 'MD 明确档位不可改
 assert(md.includes('LABSUS_PROPOSAL_V1') && md.includes('basedOn'), 'MD 含 AI 输出格式约定');
 assert(md.includes(A.hash), 'MD 带 hash（AI 必须回填 basedOn）');
 assert(md.includes('前磨地半径'), 'MD 含工程结论');
+assert(md.includes('前/后胎压') && md.includes('T5 · P5'), 'MD 含胎压与紧凑档位（不再塞整段 JSON）');
 
 /* ── build 三件套一次返回 ── */
 const b = PKG.build(rep);

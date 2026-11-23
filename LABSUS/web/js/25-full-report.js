@@ -45,6 +45,28 @@
     const preset = (typeof VEHICLE_PRESETS !== "undefined" && VEHICLE_PRESETS[S.vehicleType]) || {};
     const tireF = (S.front && S.front.tire) || {};
     const tireR = (S.rear && S.rear.tire) || {};
+    /* MF 参数不一定在 S[axle].tire 上（预设只存 W/R）：按优先级取有效来源，
+       否则导出的 setup.tire.Fy0/By/... 全是 null，AI 无从判断轮胎能力。 */
+    const mfTire = (function () {
+      if (isFinite(tireF.Fy0)) return tireF;
+      try { if (typeof SIM !== "undefined" && SIM.userTire) return SIM.userTire; } catch (e) {}
+      try {
+        if (typeof TIRE_LAB !== "undefined" && TIRE_LAB && TIRE_LAB.active && TIRE_LAB.active.mf) return TIRE_LAB.active.mf;
+      } catch (e) {}
+      return null;
+    })();
+    function _tirePress(axle) {
+      try {
+        if (typeof TIRE_LAB !== "undefined" && TIRE_LAB && TIRE_LAB.active &&
+            TIRE_LAB.active[axle] && isFinite(TIRE_LAB.active[axle].p)) return TIRE_LAB.active[axle].p;
+      } catch (e) {}
+      try {
+        if (axle === "front" && typeof SIM !== "undefined" && SIM.userTire && isFinite(SIM.userTire.p))
+          return SIM.userTire.p;
+      } catch (e) {}
+      const tt = (S[axle] && S[axle].tire) || {};
+      return isFinite(tt.p) ? tt.p : null;
+    }
     const pt = (typeof POWERTRAIN !== "undefined" && POWERTRAIN.spec) ? POWERTRAIN.spec : null;
 
     let tfMm = null, trMm = null;
@@ -64,6 +86,10 @@
       hcgMm: fin(S.hcg),
       hsMm: fin(S.hs),
       brkF: fin(S.brkF),
+      pressures: {
+        front: _tirePress("front"),
+        rear: _tirePress("rear")
+      },
       front: {
         arch: S.front && S.front.arch,
         mSKg: fin(S.front && S.front.mS),
@@ -72,7 +98,7 @@
         cRNsmm: fin(S.front && S.front.cR),
         kTNmm: fin(S.front && S.front.kT),
         arbMm: fin(S.front && S.front.arb && S.front.arb.d),
-        tire: { W: fin(tireF.W), R: fin(tireF.R), Fy0: fin(tireF.Fy0), FzNom: fin(tireF.FzNom), By: fin(tireF.By), Cy: fin(tireF.Cy), LS: fin(tireF.LS) },
+        tire: { W: fin(tireF.W), R: fin(tireF.R), Fy0: fin(mfTire && mfTire.Fy0), FzNom: fin(mfTire && mfTire.FzNom), By: fin(mfTire && mfTire.By), Cy: fin(mfTire && mfTire.Cy), Ey: fin(mfTire && mfTire.Ey), LS: fin(mfTire && mfTire.LS), Cg: fin(mfTire && mfTire.Cg) },
         hp: S.front && S.front.hp ? JSON.parse(JSON.stringify(S.front.hp)) : null
       },
       rear: {
@@ -83,7 +109,7 @@
         cRNsmm: fin(S.rear && S.rear.cR),
         kTNmm: fin(S.rear && S.rear.kT),
         arbMm: fin(S.rear && S.rear.arb && S.rear.arb.d),
-        tire: { W: fin(tireR.W), R: fin(tireR.R), Fy0: fin(tireR.Fy0), FzNom: fin(tireR.FzNom), By: fin(tireR.By), Cy: fin(tireR.Cy), LS: fin(tireR.LS) },
+        tire: { W: fin(tireR.W), R: fin(tireR.R), Fy0: fin(mfTire && mfTire.Fy0), FzNom: fin(mfTire && mfTire.FzNom), By: fin(mfTire && mfTire.By), Cy: fin(mfTire && mfTire.Cy), Ey: fin(mfTire && mfTire.Ey), LS: fin(mfTire && mfTire.LS), Cg: fin(mfTire && mfTire.Cg) },
         hp: S.rear && S.rear.hp ? JSON.parse(JSON.stringify(S.rear.hp)) : null
       },
       powertrain: pt ? {

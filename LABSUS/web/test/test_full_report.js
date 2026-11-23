@@ -76,6 +76,9 @@ const { ctx } = loadStage([
     changes: [{ path: 'springs.front.kSNmm', value: 26 }] }, _an).ok === true, '合法 AI 方案通过校验');
   assert(ctx.AI_LOOP.validate({ schema: 'LABSUS_PROPOSAL_V1', basedOn: _an.hash,
     changes: [{ path: 'tireTier', value: 5 }] }, _an).ok === false, '档位方案被拒绝（白名单生效）');
+  const _radar = (_an.sections.find(s => s.id === 'kc') || {}).charts.find(c => c.type === 'radar');
+  assert(_radar && Array.isArray(_radar.values) && _radar.values.length >= 3, '真实分析：雷达图数据进入 analysis.json');
+  assert(_an.setup.pressures && _an.setup.springs.front.kSNmm > 0, '真实分析：胎压/弹簧进入 setup');
   assert(ctx.AI_LOOP.validate({ schema: 'LABSUS_PROPOSAL_V1', basedOn: 'STALE',
     changes: [{ path: 'springs.front.kSNmm', value: 26 }] }, _an).ok === false, 'basedOn 不符被拒绝（防方案错配）');
 

@@ -100,8 +100,8 @@ python tools/gates/check_all.py --quick   # 5 项秒级检查（ruff / 角色审
 # 独立验证入口
 pytest engine/tests -q                 # 359 passed / 1 skipped（skip = OptimumK 未录入，显式）
 ruff check engine                      # All checks passed
-node web/test/test_dom.js              # 378 断言：薄壳结构 / 双端同构 / 回归守卫
-node web/test/stage_boot_check.js      # 57 断言：模块序 / TDZ / 三舞台 20 帧
+node web/test/test_dom.js              # 382 断言：薄壳结构 / 双端同构 / 回归守卫
+node web/test/stage_boot_check.js      # 59 断言：模块序 / TDZ / 三舞台 20 帧
 node web/test/tphys_parity.cjs         # JS TPHYS ↔ Python transient 对拍（实测 worst 0.51%）
 node web/test/kc_parity.cjs            # 4 预设双轴 K&C / ARB / Modal 跨语言对拍（< 1e-4）
 node web/test/physics_audit.js         # 物理审计（60 项，进 CI 回归）

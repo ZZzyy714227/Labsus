@@ -59,15 +59,23 @@
       { id: "tracks", title: "试验场与赛道包络", data: rep.tracks }
     ].map(s => {
       const d = s.data || {};
-      const charts = (Array.isArray(d.charts) ? d.charts : []).map(c => ({
-        id: c.id || c.title || "chart",
-        title: c.title || "",
-        type: c.type || "line",
-        unit: c.unit || "",
-        xLabel: c.xLabel || "",
-        yLabel: c.yLabel || "",
-        data: c.data || { x: [], series: [] }
-      }));
+      const charts = (Array.isArray(d.charts) ? d.charts : []).map(c => {
+        const out = {
+          id: c.id || c.title || "chart",
+          title: c.title || "",
+          type: c.type || "line",
+          unit: c.unit || "",
+          xLabel: c.xLabel || "",
+          yLabel: c.yLabel || "",
+          data: c.data || { x: [], series: [] }
+        };
+        /* radar 的数据在 axes/values，不在 data —— 必须显式带出去，否则 AI 只看到空图 */
+        if ((c.type === "radar")) {
+          if (Array.isArray(c.axes)) out.axes = c.axes.slice();
+          if (Array.isArray(c.values)) out.values = c.values.slice();
+        }
+        return out;
+      });
       return {
         id: s.id,
         title: s.title,
@@ -88,6 +96,7 @@
         trackRearMm: v.trackRearMm,
         mass: { mTotalKg: v.mTotalKg, mSprungKg: v.mSprungKg, hcgMm: v.hcgMm },
         tire: v.front && v.front.tire ? Object.assign({}, v.front.tire) : null,
+        pressures: v.pressures ? Object.assign({}, v.pressures) : null,
         springs: {
           front: { kSNmm: v.front && v.front.kSNmm, cRNsmm: v.front && v.front.cRNsmm },
           rear: { kSNmm: v.rear && v.rear.kSNmm, cRNsmm: v.rear && v.rear.cRNsmm }
@@ -270,7 +279,15 @@
     L.push("| 质心高 | " + fmtVal(a.setup.mass.hcgMm) + " mm |");
     L.push("| 前/后弹簧 | " + fmtVal(a.setup.springs.front.kSNmm) + " / " + fmtVal(a.setup.springs.rear.kSNmm) + " N/mm |");
     L.push("| 前/后 ARB | " + fmtVal(a.setup.arb.front.dMm) + " / " + fmtVal(a.setup.arb.rear.dMm) + " mm |");
-    if (a.setup.perfTiers) L.push("| 性能档位 | " + JSON.stringify(a.setup.perfTiers) + " |");
+    if (a.setup.perfTiers) {
+      const pt = a.setup.perfTiers || {};
+      const t = pt.tire && isNum(pt.tire.id) ? "T" + pt.tire.id : "—";
+      const pw = pt.power && isNum(pt.power.id) ? "P" + pt.power.id : "—";
+      L.push("| 性能档位 | " + t + " · " + pw + " |");
+    }
+    if (a.setup.pressures) {
+      L.push("| 前/后胎压 | " + fmtVal(a.setup.pressures.front) + " / " + fmtVal(a.setup.pressures.rear) + " kPa |");
+    }
     L.push("");
 
     L.push("## 2. 分析结果");

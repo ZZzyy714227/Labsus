@@ -100,8 +100,8 @@ python tools/gates/check_all.py --quick   # 5 sub-second checks (ruff / module-r
 # Individual entry points
 pytest engine/tests -q                 # 359 passed / 1 skipped (skip = OptimumK rows not entered, explicit)
 ruff check engine                      # All checks passed
-node web/test/test_dom.js              # 378 assertions: shell structure / dual-entry parity / regressions
-node web/test/stage_boot_check.js      # 57 assertions: module order / TDZ / 3 stages x 20 frames
+node web/test/test_dom.js              # 382 assertions: shell structure / dual-entry parity / regressions
+node web/test/stage_boot_check.js      # 59 assertions: module order / TDZ / 3 stages x 20 frames
 node web/test/tphys_parity.cjs         # JS TPHYS <-> Python transient parity (measured worst 0.51%)
 node web/test/kc_parity.cjs            # 4-preset dual-axle K&C / ARB / Modal parity (< 1e-4)
 node web/test/physics_audit.js         # Physics audit（60 checks, in CI regression）
