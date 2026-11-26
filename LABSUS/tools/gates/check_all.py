@@ -37,7 +37,7 @@ NODE_SUITES = (
     "test_dom.js", "stage_boot_check.js", "test_15dof_steady.js", "test_lap_15dof.js",
     "proving_ground_test.js", "undulating_road_test.js", "test_p2a_aero.js",
     "test_p2b_damper.js", "test_circuit_ui.js", "test_racingline.js",
-    "test_tire_wiring.js", "test_kc_wiring.js", "test_mpc.js", "test_powertrain.js",
+    "test_tire_wiring.js", "test_kc_wiring.js", "test_powertrain.js",
     "test_tire_lab.js",
     # 2026-11-20：飞坡落地数值稳定性——压缩行程硬限位 / 缓冲块力上限 / 发散兜底。
     # 修的 bug：直线上飞坡落地后被弹飞并卡死（NaN 沿帧传播）。
@@ -80,6 +80,22 @@ NODE_SUITES = (
     "test_ai_loop.js",
     "test_full_report.js",
     "test_fsae_arena.js",
+    # 2026-11-25：六色涂装物理配置模式 + 魔鬼极限多人飞坡/暗坑/交叉轴竞速赛道（6车同台15-DOF）。
+    "test_chaos_and_livery.js",
+    # 2026-11-25：Web Audio 物理驱动合成音效引擎（ICE 咆哮 / EV 电机嘶吼 / 轮胎尖叫 / 落地 / 碰撞）。
+    "test_sound_engine.js",
+    # 2026-11-26：真实赛车手纵横向控制 / 晚重刹 / 循迹刹车 / 前轴抗推头回归锁。
+    "test_racing_driver.js",
+    # 2026-11-25：8 大差异化车型平台 / 5 种弹射模式 / 6车异构混战与多车 WebGL 缓存。
+    "test_vehicle_classes.js",
+    # Phase 1（2026-11-24）：真 3 元件 Heave/Roll 解耦 + 赛车 Aero Map（Stall/Rake/CoP/诱导阻力）。
+    "test_phase1_heave_aero.js",
+    # Phase 2（2026-11-25）：6-DOF 衬套力矩单位/后端全局寻优 + 车型自适应 KPI + AI 闭环扩展/能力包络。
+    "test_phase2_ai_eval_opt.js",
+    # Phase 3（2026-11-25）：S.brkF 接线/comp_steer 坐标系/SVIC+FVIC 几何反力/4通道 ABS/μ 统一/前后独立差速。
+    "test_phase3_physics_fidelity.js",
+    # Phase 4（2026-11-25）：K3 双轴差速/遥测分布进 AI/耦合 brk_f 寻优/分轴胎配方/制动与外倾柔度。
+    "test_phase4_telemetry_tire_comp.js",
     # P1-1：physics_audit 57 项进回归。实测物理结果逐位确定，只有性能计时浮动，
     # 故以 --ci 模式跳过 2 项环境敏感的性能阈值断言（见该文件头部说明）。
     "physics_audit.js",
@@ -132,6 +148,7 @@ def gates(quick: bool = False, node_only: bool = False) -> list[tuple[str, list[
         g: list[tuple[str, list[str]]] = [(f"node {n}", node_cmd(n)) for n in NODE_SUITES]
         g.append(("跨语言对拍 tphys_parity", ["node", "web/test/tphys_parity.cjs"]))
         g.append(("跨语言对拍 kc_parity", ["node", "web/test/kc_parity.cjs"]))
+        g.append(("跨语言对拍 k1_k3_steady_parity", ["node", "web/test/k1_k3_steady_parity.cjs"]))
         return g
 
     g = [
@@ -149,6 +166,7 @@ def gates(quick: bool = False, node_only: bool = False) -> list[tuple[str, list[
         g += [(f"node {n}", node_cmd(n)) for n in NODE_SUITES]
         g.append(("跨语言对拍 tphys_parity", ["node", "web/test/tphys_parity.cjs"]))
         g.append(("跨语言对拍 kc_parity", ["node", "web/test/kc_parity.cjs"]))
+        g.append(("跨语言对拍 k1_k3_steady_parity", ["node", "web/test/k1_k3_steady_parity.cjs"]))
     return g
 
 

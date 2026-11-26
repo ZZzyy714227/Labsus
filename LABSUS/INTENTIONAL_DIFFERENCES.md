@@ -253,15 +253,10 @@ sx = √(max(0, s_t² − sy²))   # 侧向先占额度，剩余给纵向
 - allinone 内联 `mfSetup` 的**缺省值**已同步为 GT3 基线（对拍锚不受影响，因为
   fixture 显式传参），由 `web/test/test_dom.js` 的同构断言看守。
 
-## allinone 冻结快照定位（2026-09-20 登记）
+## allinone 冻结快照定位（2026-09-20 登记；2026-11-24 已封存）
 
-- `web/dwb-pro-allinone.html` ≈ 2026-08-24（G9 拆分前）快照：**不含**
-  `VEHICLE_PRESETS` 体系、三舞台、评价报告、15-DOF 内核、轮胎工坊 / MPC /
-  动力工坊，也**不含** `paintStageError` / `hpValidate` / `entityColor`。
-- 双重身份：① TPHYS 跨语言对拍锚；② 零依赖离线演示/交付。
-- 红线：**不得**为"功能同步"把 `js/` 的增量搬进 allinone——那会顶替
-  `test_tphys_parity` 校验的 legacy 路径，引入对拍锚漂移。唯一允许的同步是
-  内联 TPHYS 的缺省物理常数。定位声明已写在该文件头注释里。
+- `dwb-pro-allinone.html`（2026-11-24 已从 `web/` 封存移至 `archive/legacy-web/`）≈ 2026-08-24（G9 拆分前）快照：**不含** `VEHICLE_PRESETS` 体系、三舞台、评价报告、15-DOF 内核、轮胎工坊 / 动力工坊，也**不含** `paintStageError` / `hpValidate` / `entityColor`。
+- 现行前端唯一入口为 `web/dwb-pro-v4.html`，TPHYS 跨语言对拍锚统一为活模块 `web/js/09-track.js`。封存快照仅作历史参考保留在 `archive/legacy-web/`。
 
 ## MR 双口径（2026-09-20 补充登记）
 
@@ -449,3 +444,64 @@ K1 在开关关闭时是唯一异类（已知，B4 登记）。开关打开后�
 
 **升级路径**：把 `wheel_dof` 置 True 即走真源路径（准稳态 κ/ω + 扭矩域 `distribute_axle`），
 代价是单轮纵向上限由 `0.75·μFz` 变为 `μFz`（登记在案的刻意差异）。
+
+## Phase 1 · 第 3 元件与赛车 Aero Map 双端约定（2026-11-24）
+
+1. **受约束第 3 元件 Heave/Roll 解耦**：
+   - 前端 `S.<axis>.heave3rd` 与引擎 `AxleSpec.third_element` **仅允许 `pushrod` / `pullrod` 摇臂构型启用**，`direct` 架构强制拒绝（Python validator 抛 `ValueError`，JS `heave3rdActive()` 返回 `false` 并置轮边刚度为 0）。
+   - 四角刚度贡献严格取纯垂向对称耦合阵 $\frac{K_{h,w}}{4}\begin{bmatrix}1&1\\1&1\end{bmatrix}$，零侧倾刚度与零翘曲刚度注入，由 `kc_parity` / `test_phase1_heave_aero.js` 钉死不变性。
+2. **Aero Map（失速 / Rake / CoP / 诱导阻力）**：
+   - 新增 6 个缺省全 `0.0` 参数（`geStallMm`/`ge_stall_mm`、`aeroRake0Mm`/`aero_rake0_mm`、`aeroRakeClPer10mm`/`aero_rake_cl_per_10mm`、`aeroCopRakePer10mm`/`aero_cop_rake_per_10mm`、`aeroCopHeavePer10mm`/`aero_cop_heave_per_10mm`、`aeroCdClGain`/`aero_cd_cl_gain`），未开启时与既有行为逐位一致。
+3. **K1 (15-DOF) ↔ K3 (`transient.py`) L2 稳态对拍边界**：
+   - `web/test/k1_k3_steady_parity.cjs` 在一致 `formula` + `tireMuFromParams=true` + 对齐 `AeroParams` 口径下对拍 6 个稳态工况：直线垂载/阻力 `< 2%`、定圆 `ay` / `yaw_rate` `< 12%`、`roll_deg` `< 25%`（差额源于 K1 含轮胎垂向柔度与三维弹簧/非簧载惯性耦合，而 K3 为平面模型 + 准静态侧倾，属模型简化层级的已知物理差异）。
+
+## Phase 2 · 6-DOF 衬套单位 / 后端多目标全局寻优 / 车型自适应与无头能力对齐（2026-11-25）
+
+1. **6-DOF 衬套旋转刚度单位与力矩柔度边界（P3/P4/P5）**：
+   - `engine/src/components/bushing.py` 与直接调用 Python API 默认 `BushingSpec.kr_unit = "rad"`（SI/弧度：`N·mm/rad`）以保持 Python 单测向后兼容；前端 `06b-engine-client.js::presetBushings()` 显式发送 `kr_unit: "deg"`，由 `v3service.make_bushings()` 按 `180/π` 换算为 `N·mm/rad`。
+   - `KandcRequest.rotational_compliance` 缺省 `False` 以锁定原有 K&C 3-DOF 回归特征化锚；前端 `ENG.useBush=true` 时透传 `rotational_compliance: true`，在 `solve_compliance_full()` 中将 `M_hub = M_cp + cp_rel × F_cp` 按衬套三轴 `kR` 比例分配并求解 6-DOF 旋转位移。
+2. **前后双核硬点优化器分治**：
+   - 前端 `22-optimizer.js` 保持零依赖、亚百毫秒级协调轮换局部硬点寻优；Python 端 `engine/src/solver/optimizer.py`（`POST /api/v3/chassis/optimize`）采用 SciPy Powell 在有界硬点 + 可选底盘参数（`k_s`/`arb_d`/`third_k`）上进行全局多目标权重扫描，生成非支配帕累托前沿与拐点推荐；`28-ai-loop.js::resolveObjectives*` 按连接状态优先调用后端并可无缝降级本地。
+3. **无头能力包络 vs 浏览器 `PERF.apply()` 守卫**：
+   - `16c-perf-tiers.js::initPerfTiers()` 在无 DOM（`#perfTierBtn` 缺失）时不自动应用 `T5+P5`（保护 TPHYS/K&C 历史锚）；浏览器全量分析（`FULL_REPORT`）与 `test_full_report.js` 显式调用 `PERF.apply()` 并在快照中标记 `perfTiers.applied: true/false`，彻底消除无头与浏览器约 10% 能力包络口径差。
+4. **车型自适应 KPI 评价目标带**：
+   - `EVAL_BENCHMARKS` 保持 `formula` 默认契约向后兼容，`getEvalBenchmarks(vehicleType)` 按预设特征为 `gt3`、`gt3_sport` 与 `baja` 返回对应的 21 项评价目标带与打分函数。
+
+## Phase 3 · 15-DOF 几何抗倾反力 / 4 通道 ABS / 轮胎 μ 统一与独立差速（2026-11-25）
+
+1. **`S.brkF` 真源接线与舞台隔离**：
+   - `10b-vehicle-core.js::_buildStepFrameConfig()` 现优先尊重显式 `ctrl.brakeBias`，其次读激活舞台的滑块 `liveTune.bbias`（需 `SLOPE_STAGE.active` 或 `CIRCUIT_STAGE.active`），最后直取 `S.brkF`。
+   - `11b-stage-slope.js` 与 `11f-stage-circuit.js` 将缺省 `liveTuning.bbias` 设为 `null`，彻底消除非激活舞台或未操作滑块时硬编码 `58%` 对车型预设配比的静默劫持。
+2. **柔顺转向坐标系修复与前后分级簧下侧倾臂**：
+   - `comp_steer` 改读单轮历史轮胎局部侧向力 `this._FyPrev[w.id] = Fy_t`（前轴 `-kCompSteer_F·Fy_t` 增加不足转向，后轴 `+kCompSteer_R·Fy_t` 统一收敛方向），消除旧实现误读车身纵向力 `Fx` 造成的制动横摆串扰。
+   - 侧倾惯性矩计算分别取前/后轮滚动半径 `this.ReF` 与 `this.ReR` 配合实测初始侧倾中心高，适配前后异径轮胎（GT3/Baja）。
+3. **SVIC Anti-Dive/Anti-Squat 与 FVIC 对称 RC 顶升（`S.geomReaction`）**：
+   - 默认当 `SIM` 运动学解在位且 `S.geomReaction !== false` 时，15-DOF 按瞬心抗倾斜率把纵向加减速载荷经连杆反力注入悬架垂向力 `F_susp`（减小俯仰角响应而不改变刚体前后载荷转移守恒），并注入对称 FVIC 侧倾中心垂向顶升反力（过弯抬升高 RC 车型簧上高度）。`S.geomReaction === false` 仍保留用于逐位回退与纯刚体基准审计。
+4. **4 通道独立电子 ABS 与机械台架旁路**：
+   - `02-presets.js` 为 `gt3` 与 `gt3_sport` 预设默认开启 `S.absEnabled = true`（Formula/Baja 默认 `false`），`10b` 在各轮独立滑移率超限时分轮脉冲调制制动力矩并上报告警 `telemetry.absActive[w.id]`。
+   - `23-long-bench.js::brakeTest()` 缺省传递 `ctrl.abs = false` 旁路电子 ABS，确保纵向 Brake-Bias 扫掠仍在 GT3 预设上真实定位纯机械最先抱死点。
+5. **`S.tireMuFromParams` 锚保护与工作台统一**：
+   - `10b-vehicle-core.js` 底层仍保留 `S.tireMuFromParams === true` 为 opt-in 门控，防止破坏 `physics_audit` L 段与 `test_tire_parity` 历史基准锚。
+   - 完整工作台与分析链路经 `16c-perf-tiers.js::PERF.apply()` 激活性能胎包络时（且未显式置 `false`），自动置位 `S.tireMuFromParams = true`，使 K1 与 K2/K3 共享一致轮胎 $\mu = F_{y0}/F_{z,\text{nom}}$。
+6. **前后独立差速器 `diffF` / `diffR`**：
+   - `16-powertrain.js`、`25-full-report.js`、`27-report-package.js` 与 `28-ai-loop.js` 全链路支持 `diffF`/`diffR`（`differential.front.*`/`differential.rear.*`）与 `snapshot`/`restore` 回滚，单轴 `diff` 配置保持向后兼容。
+
+## Phase 4 · K3 双轴差速 / 遥测进 AI 与 `brk_f` 寻优 / 分轴胎配方 / 制动与外倾柔度（2026-11-25）
+
+1. **K3 双轴差速映射与向后兼容**：
+   - `PowertrainSpec` 新增可选 `diffF` / `diffR`；`09-track.js::trackPayload()` 与 `engine/src/solver/transient.py::VehiclePlanar` 将 `diffF`/`diffR`（及缺省按驱动方式分配的单轴 `diff`）映射至 `front_diff` / `rear_diff` 与 `drive_split_f`，避免旧 AWD 与单轴配平锚漂移。
+2. **`[0, 1]` 归一化多目标优化与 `brk_f` 耦合**：
+   - `engine/src/solver/optimizer.py` 保留各底盘变量的物理量纲边界，但内部将混合尺度的 `[dofs..., k_s, arb_d, third_k, brk_f]` 统一映射至 `[0, 1]` 无量纲搜索向量执行 Powell 寻优（消除大跨度弹簧刚度 `100+` 与无量纲 `brk_f` `0.40` 步长失衡导致的早停），并在 `28-ai-loop.js::runRound` 中自动转译 `res.best_chassis` 全字段。
+3. **前后分轴独立轮胎配方覆盖与回落策略**：
+   - `14-tire-lab.js` (`applyToState('front'|'rear')` → `SIM.userTireF`/`userTireR`)、`16c-perf-tiers.js` (`tireCalibF`/`tireCalibR`)、`10b` (`resolveTireParams(axle)`)、`03` (`solveQuasiStatic`) 及 Python `chassis.py`/`transient.py` (`front_tire`/`rear_tire`) 支持独立前后轮胎配方；未配置分轴覆盖时严格回落至共享主胎 `S[ax].tire.mf` / `SIM.userTire` / `tireCalib`，保证单胎历史测试逐位一致。
+4. **制动纵倾束角柔度与侧向外倾柔度开关门控**：
+   - `03-mechanism.js` 提取共享 `_solveStaticComplianceDelta()` 并新增 `deriveComplianceLongSteer` / `deriveComplianceCamber`；`10b-vehicle-core.js` 按单轮历史纵/侧向接触力 `_FxPrev[w.id]` / `_FyPrev[w.id]` 注入柔顺转向与有效外倾退化，受 `S.complianceSteer && S.longCompliance !== false && S.camberCompliance !== false` 显式门控。
+
+## 驾驶模型 · 刻意简化与口径登记（2026-11-26）
+
+1. **稳态能力 → 瞬态规划**：`CAR_CAPABILITY` 的三项能力来自 15-DOF 稳态实测（定圆/直线），驾驶员纵向规划层额外乘参考路面 μ=1.35 的保守系数 `muPlanRef`（制动 ≈0.96、横向 ≈0.93）；这不是"能力表二次缩放"，而是稳态到瞬态/不确定性的规划余量。去掉它实测会让 `test_racing_driver` 第 2 组跟踪误差 3.24→5.24 m，因此按刻意口径保留。
+2. **观察增益单向降额**：`_brkObsGain` / `_latObsGain` 只在实测显示高估时向下学，平稳时缓慢回升但上限约 1.0；不建模"越跑越自信"的正向学习。chaos 场景地板更低（0.70 / 0.65）。
+3. **扫描视距有界**：`_scanBrakingDemand` 只负责"当前速度下的在线重规划"，全局最优由 `CircuitPath` 整圈后向/前向 60 遍积分承担；`u > 55 m/s` 时按 `dScan/真实点距` 放宽，中低速保持 280 点。无条件放宽会让 FSAE 湿滑多撞 1 个桶（`test_fsae_arena` 74→73），已用回归锁定。
+4. **前轴滑移守卫中心固定标定**：用 `2.88/By` 而非轮胎模型自己的 `tp.alphaPeak`；缺省胎两者同为 8.25°，但 FSAE 湿滑等异配方胎会偏。改用 `tp.alphaPeak` 实测使 `test_fsae_arena` 74→73，故登记为已知简化（详见 `MODEL_SCOPE.md` §4.2）。
+5. **极速口径**：能力模式 `vTopVeh` 对 gt3/formula 走 410 km/h 分支（实测 GT3 上赛直道 364 km/h），与真实 GT3 ~290 km/h 不符——这是"占位动力 + 有限气动阻力"的已知口径；`test_racing_driver` 的 ≥340 km/h 断言与之耦合，待单独重基线后再改。
+6. **不建模**：轮胎松弛长度（三点曲率预览替代）、转向柱柔度（τ=0.05 s 一阶滞后替代）、驾驶员个体预瞄差异（固定 50 ms 反应距离）。

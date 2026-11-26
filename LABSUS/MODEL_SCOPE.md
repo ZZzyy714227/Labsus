@@ -1,4 +1,4 @@
-﻿# MODEL_SCOPE · 模型完整性登记表
+# MODEL_SCOPE · 模型完整性登记表
 
 > **这份文件回答一个问题：这个仿真器到底建了什么、简化了什么、边界在哪？**
 >
@@ -63,25 +63,26 @@
 | 四轮自转 ω | ✅ | 4 状态，含反射惯量、TCS、制动 |
 | 四轮垂向 zw/vzw（S13） | ✅ **默认开**（2026-11-19 转正） | 4+4 状态；`S.wheelDof === false` 才关，关时逐位复现转正前行为（特征化锚钉住） |
 | 轮跳模态可观测性 | ⚠️ **实际不可见** | 预设阻尼把轮跳压到 **ζ≈1.6（过阻尼）**，自由衰减不振铃；无阻尼频率 √((Kw+kT)/mU)/2π ≈ **21.4 Hz**（formula，实算 mrF=0.598 ⇒ KwF=37.5 N/mm），也不在常说的 10~16 Hz 带内。要"看见"轮跳须先改阻尼/簧下质量（标定决策，未做，登记 P34） |
-| 防倾杆（ARB） | ✅ **物理公式**（2026-11-19 统一） | 与机构侧同一实现：`J=πd⁴/32`（实心）、`kt=G·J/L`、`k=kt/a²·mr²`。此前 K1 用 `d⁴×0.05` 硬编码系数 ⇒ gt3 差 **2.78×**、gt3_sport **3.23×**。`arb.t` 仍是死字段（两路径都不读） |
-| 侧倾力臂 | ✅ 簧载质心高 | 用 `hs` 而非 `hcg`（侧倾的是簧上质量）。formula/baja 侧倾角 +7%/+10%，gt3 系 −33%/−41%（杆变硬主导） |
-| 非簧载**横向/纵向**惯性 | ⚠️ 缺 | 未做非簧载横向 DOF；TLLTD 的"非簧载侧向惯性分量"在准静态层有、K1 无 ⇒ 大侧向加速度下轮荷分配略偏 |
+| 防倾杆（ARB）与第 3 元件 | ✅ **物理公式 + Heave/Roll 解耦**（Phase 1 闭合） | `arbRate()` 统一支持实心/空心 (`arb.wall`)、`arb.G`/`arb.t` 连杆比 (`arbGeom`)；推/拉杆预设可选中央 **第 3 元件** (`heave3rd`，`direct` 硬禁止)，按纯对称刚度阵 $\frac{K_{h,w}}{4}[[1,1],[1,1]]$ 注入垂向刚度/阻尼且严格零侧倾/零翘曲贡献 |
+| 侧倾力臂与几何抗倾斜反力 | ✅ 簧载质心高 + SVIC/FVIC（Phase 3 补齐） | 用 `hs` 而非 `hcg`，Unsprung 侧倾惯性臂分轴采用 `ReF`/`ReR`；默认启用 `S.geomReaction` 注入 SVIC Anti-Dive/Anti-Squat 俯仰反力与 FVIC 对称 RC 垂向顶升反力（`false` 可退回纯刚体参考） |
+| 非簧载**横向/纵向**惯性 | ⚠️ **部分补齐**（K1 侧倾臂在位，缺独立横/纵状态 DOF） | K1 已纳入 `mU·ay·(rTire−h_axis)` 簧下侧倾惯性臂（分轴 `ReF`/`ReR`）与纵向轴荷转移，但仍不设独立簧下横/纵速度 DOF（`MODEL_SCOPE §4.1` 有意简化） |
 | 转向柱/齿条柔度 | ⚠️ 缺（一阶滞后替代） | τ=0.05 s 代表机械量级；开环 T63 80 ms vs 真实 150~350 ms |
-| 衬套柔度进时序 | ⚠️ 缺 | 柔度只在准静态层（`03-mechanism.js`），K1 无 ⇒ 动态 toe/camber 柔度低估 |
+| 衬套柔度进时序 | ✅ **转向 + 制动束角 + 侧向外倾柔度在位**（Phase 3/4） | `comp_steer` 改读局部侧向力 `Fy_t`（`compSteerDegPerKN`）；Phase 4 进一步由衬套矩阵派生并按单轮 `_FxPrev` / `_FyPrev` 注入制动纵倾束角（`longCompToeDegPerKN`，受 `S.longCompliance` 门控）与侧向外倾退化（`camberCompDegPerKN`，受 `S.camberCompliance` 门控） |
 
 ### 4.2 本构
 
 | 项 | 状态 | 说明 |
 |---|---|---|
-| 轮胎纵/侧向（Pacejka MF，组合滑移 + 摩擦圆钳位） | ✅ | `magicFormula()`，含 axleScale 胎宽配平 |
-| 轮胎松弛长度 Ls | ✅ | 0.35 m，解析精确指数滞后 |
+| 轮胎纵/侧向（Pacejka MF，分轴配方 + 组合滑移 + μ 统一） | ✅ | 支持 `TIRE_LAB`/`resolveTireParams(axle)` 前后分轴独立配方、`axleScale` 胎宽配平；`PERF.apply()` 自动统一 `S.tireMuFromParams=true`（裸核保留 opt-in 基准锚）；含 4 通道独立 ABS（GT3 默认开、`LONG_BENCH` 旁路）及 K3 映射独立 `diffF`/`diffR` |
+| 轮胎松弛长度 Ls | ✅ | 默认 0.35 m，支持按前后轴独立解析 `Ls`（解析精确指数滞后） |
 | 回正力矩 Mz | ✅ | `Mz = trail·Fy_t`，气动拖距随 α 衰减 |
+| 前轴滑移护栏中心 | ⚠️ **固定标定（已知简化，2026-11-26 复核）** | 驾驶员护栏用 `α_peak = clamp(2.88/By, 0.10, 0.24)`，未用轮胎模型自己的 `tp.alphaPeak = atan(sPeak/By)`。缺省胎两者同为 8.25°，但 FSAE 湿滑等异配方胎会偏差；改用 `tp.alphaPeak` 实测使 `test_fsae_arena` 74→73（多撞 1 桶），按"未经重基线不得改已验证行为"回退，待重基线后再启用 |
 | 轮胎垂向（穿透量 kT·pen + cT·Δż） | ✅ **默认开**（S13） | 只压不拉 ⇒ 天然离地 |
-| 阻尼力观测通道 | ✅ | `telemetry.Fdamp`（逐轮）。S13 后 `telemetry.Fz` 是**接触力**，不能再靠它差分取阻尼 |
+| 阻尼力观测通道 | ✅ | `telemetry.Fdamp`（逐轮）+ `telemetrySummary`（ABS/US-OS/滑移率/离地占比进 AI 闭环） |
 | 弹簧/阻尼（cB/cR 独立 + 双拐点 + BLOW） | ✅ | `17-damper4q` 四象限表可选 |
 | ARB（差动） | ✅ | `K_arb·(tr_L − tr_R)` ⇒ 纯 heave 不作用（正确） |
 | 缓冲块 | ✅ | 独立参数通道 `kBSNm`（刻意不用台架 `kBS`，单位 N/mm） |
-| 气动（CdA/ClA + 地效 + 失速段） | ✅ | 合速度 √(u²+v²)；无前翼/尾翼多元素 |
+| 气动（Aero Map：Rake / 失速 / CoP / 诱导阻力） | ✅ | 合速度 √(u²+v²)、`ge_stall_mm` Smoothstep 失速、`rake` 增升与 CoP 压心迁移、`cd_cl_gain`（缺省全 0，向后兼容） |
 | 轮胎热-压-磨 | ⛔ 有意不做 | 对"快速调底盘"影响小于成本；长距离圈速不可信 |
 
 ### 4.3 约束与限位
@@ -102,6 +103,20 @@
 | 显式欧拉 + 1 ms 子步 | ✅ | 步长收敛：1 ms vs 0.5 ms 差 0.028%（`physics_audit` D 段） |
 | 能量单调（无驱动时） | ✅ | `physics_audit` B/C 段 |
 | 静载守恒 | ✅ | 四预设 100.00%（`mass_split_probe`） |
+
+### 4.5 驾驶模型（UniversalAutoPilot，2026-11-26）
+
+| 项 | 状态 | 说明 |
+|---|---|---|
+| 三模式机 | ✅ | `race` / `drag_stop` / `target_speed`；`targetSpeed===0` 显式停车 |
+| 能力包络前馈 | ✅ 默认开 | 依赖 `S.carEnvelope !== false`；显式 `false` 回退旧常数（回归对照） |
+| 稳态能力 → 瞬态规划 | ⚠️ 有意简化 | 能力表是定圆/直线稳态实测；规划层乘参考路面 μ=1.35 的保守系数 `muPlanRef`（≈0.93/0.96） |
+| 观察增益方向 | ⚠️ 单向降额 | 制动/横向增益只向下学（下限 0.74/0.78，chaos 0.70/0.65），平稳时缓慢回升，上限约 1.0 |
+| 扫描视距 | ⚠️ 有界 | `u>55 m/s` 按真实制动距离放宽，中低速 280 点；全局最优由整圈剖面后向/前向积分承担 |
+| 前轴滑移守卫中心 | ⚠️ 固定标定 | `2.88/By`，未用 `tp.alphaPeak`（见 §4.2 同项登记） |
+| 逐弯学习 | ✅ | 首圈 0.88、每圈 +0.07、冲出 −0.12 锁定、下限 0.70；生命周期限于单舞台 |
+| 极速口径 | ⚠️ 待重基线 | 能力模式 `vTopVeh` 对 gt3/formula 放宽到 410 km/h（GT3 实测直道 364 km/h），与真实 ~290 km/h 不符 |
+| 不建模 | — | 轮胎松弛（曲率预览替代）、转向柱柔度（τ=0.05 s 一阶滞后替代）、驾驶员个体预瞄差异（固定 50 ms 反应） |
 
 ---
 
@@ -132,11 +147,11 @@
 
 | 轴 | K2 TPHYS | K3 引擎瞬态 | K4 台架 RIG |
 |---|---|---|---|
-| 自由度 | 平面 6 + 松弛 | 平面 3 + 准静态侧倾 | 单角节点 ×3 |
-| 轮胎 | MF 同源（与 K3 对拍） | MF（引擎权威） | 仅垂向 kT/cT |
+| 自由度 | 平面 6 + 松弛 | 平面 3 + 准静态侧倾 | 单角节点 ×3（含 `MR(tr)` 虚功平衡） |
+| 轮胎与差速 | MF 同源（与 K3 对拍） | MF 同源（含 `front_tire`/`rear_tire`、Aero Map、`front_diff`/`rear_diff`） | 仅垂向 kT/cT |
 | 路面 | 平路 / 赛道高程 | 平路 + 可选 ISO | ISO 8608 + 正弦/阶跃 |
 | 简化 | 无垂向动力学 | 无垂向动力学 | 单角，无整车耦合 |
-| 与 K1 关系 | ⚠️ 轮胎不同源 | ⚠️ 轮胎不同源 | ⚠️ 三条链路互不相连（P9） |
+| 与 K1 关系 | `PERF.apply()` 下与 K1/K3 μ 口径统一 | **K1↔K3 六工况稳态对拍在位** (`k1_k3_steady_parity.cjs`) | ⚠️ 三条链路互不相连（P9）；K&C 柔度现已注入 K1 |
 
 ---
 
@@ -144,6 +159,10 @@
 
 | 日期 | 改动 | 影响 | 验证 |
 |---|---|---|---|
+| 2026-11-25 | **Phase 4（4.1–4.2）**：① `PowertrainSpec diffF`/`diffR` 透传至 K3 `VehiclePlanar`；`25/27` 采集 15-DOF `telemetrySummary`、`compliance` 与 `tireAxles` 进 AI 闭环；`optimizer.py` 采用 `[0,1]` 归一化协调搜索耦合 `brk_f` 并于 `28-ai-loop.js` 自动转译 `best_chassis`；② `14-tire-lab.js`、`10b`、`03` 与 `chassis.py`/`transient.py` 支持前后独立轮胎配方；`03/04/10b` 派生并注入制动纵倾束角（`longCompToeDegPerKN`）与侧向外倾柔度（`camberCompDegPerKN`）；③ `02/06c/08/25b/28` 打通按车型分轨存盘（`labsus-veh-pinned-v1.<veh>` + `labsus-active-draft-v1.<veh>`）与一键固化 | 对开路面制动产生可控顺应偏航，过弯外倾柔度退化真实折减有效侧偏力（均质直道保持零偏航不变量）；前弱后强分轴配方准确反转稳态/瞬态 US/OS；Python 全局优化可联合整定前后制动配比并全字段回灌 AI 闭环；切车型再切回或刷新页面均不覆盖各车调校与固化配置 | `test_phase4_opt_diff.py`（3 项）、`test_phase4_telemetry_tire_comp.js`（36 项）；门禁 **49/49**、pytest **373 passed / 1 skipped** |
+| 2026-11-25 | **Phase 3（3.1–3.5）**：15-DOF 接入 `S.brkF` 并清除 `CIRCUIT_STAGE.active`/缺省 `bbias` 劫持；`comp_steer` 改读局部侧向力 `Fy_t`；SVIC Anti-Dive/Anti-Squat + FVIC 对称 RC 顶升（`geomReaction`）+ `ReF`/`ReR` 侧倾臂耦合；GT3 系列启用 4 通道独立电子 ABS（台架缺省旁路）；`PERF.apply()` 统一 `S.tireMuFromParams`；`16/25/27/28` 全链支持前后独立差速 `diffF`/`diffR` | 消除直行制动柔度串扰与 0.58 配比劫持；体现几何抗点头/抗后坐与 RC 顶升；GT3 重刹循迹防推头并保持机械抱死扫掠准确；AWD 可独立优化前后差速锁止特性 | `test_phase3_physics_fidelity.js`（28 项）；门禁 **48/48**、pytest **370 passed / 1 skipped** |
+| 2026-11-25 | **Phase 2（2.1–2.4）**：Python 6-DOF 衬套 `kr_unit="deg"` 换算 + 6 维 `[fx,fy,fz,mx,my,mz]` / `rotational_compliance` 力矩分配；新增 `optimizer.py` (`/api/v3/chassis/optimize` 多目标全局寻优与帕累托前沿)；`10-eval.js` `getEvalBenchmarks()` 车型自适应 21-KPI 目标带；`25/27/28` AI 闭环扩展与 `objectives` 联动、`CAR_CAPABILITY` 缓存键补齐与无头/浏览器 `PERF.apply()` 对等 | 消除 `N·mm/°` vs `N·mm/rad` 57.3× 量纲偏差并支持轮心外力矩耦合柔度；GT3/Baja 偏频与 RC 目标不再错用 Formula 标尺；AI 闭环可直接调优制动/气动/第 3 元件/差速与目标驱动硬点 | `test_phase2_bushing_optimizer.py`（5 项）、`test_phase2_ai_eval_opt.js`（36 项）；pytest **370 passed / 1 skipped**，门禁 **47/47** |
+| 2026-11-24 | **Phase 1（1.1–1.4）**：`direct` 摇臂/减振 MR 对齐与摇臂双根连续性；严格受约束中央 **第 3 元件 Heave/Roll 解耦**（仅允许推杆/拉杆，禁止 `direct`，零侧倾/零翘曲贡献）；双端 **Aero Map**（Smoothstep 失速 / Rake 增 Cl / CoP 压心前移 / 诱导阻力耦合，缺省全 0）；K1↔K3 六工况稳态对拍 | K&C 全预设双轴 `mr_at_zero` 对齐到 `1.48e-5`；3rd 元件显著降高速压低并抑制 CoP 迁移（0.52% vs 3.16%），侧倾/TLLTD 严格不变 | `kc_parity`、`test_phase1_aero_heave.py`（7 项）、`test_phase1_heave_aero.js`（19 项）、`k1_k3_steady_parity.cjs`（6 工况 21 项）；全量门禁 **46/46** |
 | 2026-11-19 | **P30-a**：kT 读预设轴级真源（旧只读 `.tire.kT` ⇒ 恒回退 260 N/mm） | S13 打开后四预设 kT 从"全 260"恢复为 120~280 | `test_15dof_steady` 14→18；`wheelDof` 关时逐位不变 |
 | 2026-11-19 | **A4**：质量拆分——车身垂向用 `mSprung`、簧下补 `mU·g`、弹簧预压改簧载口径 | 簧上 heave 频率 +7.7%~21.4%（四预设）；静载与总重不变 | `physics_audit` 57→59（新增 2 条恒等式）；`mass_split_probe` 静载 100.00%、残差 <1e-3 N |
 | 2026-11-19 | **Phase B**：S13 默认开（`S.wheelDof === false` 才关）；新增 `telemetry.Fdamp`；能量审计计入簧下 KE/PE | 三舞台与赛道默认走真 15-DOF；`telemetry.Fz` 语义固定为**接触力** | 门禁 22/22；`physics_audit` 59→60；`test_p2b_damper` 28/28、`test_kc_wiring` 25/25、`test_dom` 350 全绿；显式关闭仍逐位复现转正前末态 |
@@ -186,14 +205,14 @@
 | 缺口 | 编号 | 影响 |
 |---|---|---|
 | 非簧载垂向 DOF | ~~P2 / P31~~ **已完成**（2026-11-19 S13 转正） | 轮跳模态、过路肩响应 —— 已建，但见 P34 |
-| ~~纵向惯性力矩缺失~~ **已修并翻默认**（2026-11-19） | P33（纵向部分）已关 | 俯仰方程原缺 `SumFy_tire·h_cg` ⇒ 制动 1.19g 时 |θ| 仅 0.03°、轴荷不转移。修后制动 ΔFz 实测 477N vs 解析 469N（**1.62%**）；**默认关闭**（`S.pitchInertia=true` 开启）——打开后圈速仿真打转（侧偏角 87°），待 B4/驾驶员升级。**侧向部分已修并翻默认**（`S.rollInertia`，2026-11-19）：侧倾力矩分解为 `mS·ay·hArm + mU·ay·(rTire−h_axis)`，实测侧倾 −0.6%~−9.7%（formula −5.3% / baja −9.7% / gt3 −0.6%），默认关闭逐位不变 |
+| ~~纵向惯性力矩缺失~~ **已修并翻默认**（2026-11-19；2026-11-25 Phase 3 补几何反力） | P33（纵向/侧向）已关 | 俯仰含 `SumFx_tire·h_cg` 刚体转移，侧倾分解为 `mS·ay·hArm + mU·ay·(rTire−h_axis)`（Phase 3 补齐前后分级 `ReF`/`ReR` 轮径）；Phase 3 新增 `S.geomReaction` 注入 SVIC Anti-Dive/Anti-Squat 俯仰阻尼反力与 FVIC 对称 RC heave jacking 垂向反力（`geomReaction=false` 可退回纯刚体参考） |
 | 轮跳模态过阻尼不可见 | P34 | S13 的簧下自由度实际不振铃（ζ≈1.6、21.4 Hz） |
 | ~~行程限位未接线~~ **已接线**（2026-11-19 A4） | P36 已关 | `S.trMin/trMax` 现为 K1 行程限位真源（「几何极限 ∩ 缓冲块」交集）。**阻塞真相**：不是限位实现难，而是审计的 E 级工况用了 20 m/s——实测已超出模型稳定包线（车翻到 θ=1.4 rad，只是没 NaN，旧断言靠运气过）。降到 12 m/s 后接线即稳定，并补「必须保持直立」断言 |
 | ~~`arb.t` / 空心杆表达缺失~~ **已闭合**（2026-11-23 Stage 3） | P37 已关 | 新增 `arb.wall` 空心壁厚（`J = π(d⁴ - di⁴)/32`），JS `arbRate`、Python `ArbSpec`/`arb_rate`、前端 UI 与载荷透传全链路闭合（`kc_parity` 差 `0.00`）；`arb.t` 为稳定杆连杆位置比（已接入 `arbGeom`） |
-| 衬套 6-DOF 实为 3-DOF | P3/P4/P5 | K&C 柔度主阵仍按 3-DOF 平移+对角；Stage 3 新增 `deriveComplianceSteer()` 由 `SIM.bushCalib`/`S.bushings` 几何刚度实时派生等效 `compSteerDegPerKN`（保留显式手动覆盖） |
-| ~~compliance steer 未进时序~~ **已接线**（2026-11-19 B2；2026-11-23 接入几何派生） | P27 已关（opt-in） | `δ_c = k_c·Fy` 负反馈进 `steer_total`；`S.complianceSteer` + `compSteerDegPerKN`（默认随预设衬套由 `deriveComplianceSteer` 自动派生，手动赋值优先，Formula 默认 0.0801 deg/kN）。 |
-| ~~四内核轮胎口径不一致~~ **K1↔K3 已对拍**（2026-11-19 B4，opt-in） | P18 部分关闭 | 实测 K1 vs K3 轮胎力比恒为 **10/9**（K1 用路面 μ=1.35、K3/K2 用轮胎 μ=Fy0/FzNom=1.5）；`S.tireMuFromParams` 开启后小角区差 **0.02%**、大角 0.037%（残差来自 K1 `By·tanα` vs K3 `By·α`）。K4 是四立柱垂向台，无侧向胎模型，不在此列。**仍欠**：默认是否翻、tanα/α 统一 |
-| 2026-11-20 | **车能力表（P29 根治方向，opt-in）** | 新增 `CAR_CAPABILITY`：15-DOF 实测横向 1.126 g / 制动 11.35 m/s² / 加速 4.33 m/s²，接气动 v² 项；`CircuitPath` 可选消费（`S.carEnvelope=true`，**2026-11-20 已翻默认**）。包络 152.7→**156.4 s**、两次构建逐点一致、几何敏感性 0.243%（旧被学习压平）。**仍 opt-in**：驾驶员无 ABS/长程制动规划，实跑 6/23（峰值侧滑 83.8°、偏差 61.8 m） | 翻默认前置：ABS + 长程制动规划 + 加速模型随速度 |
+| ~~衬套 6-DOF 实为 3-DOF~~ **K&C 主链已补齐 6-DOF 力矩柔度**（2026-11-25 Phase 2） | P3/P4/P5 已关（K&C 层） | Python `BushingSpec` 新增 `kr_unit="deg"`（×180/π 转 `N·mm/rad`，修复 UI 57.3× 量纲失配）与可选 `coupled` 6×6 刚度；`solve_compliance`/`solve_compliance_full` 支持 6 维 `[fx,fy,fz,mx,my,mz]` 与 opt-in `rotational_compliance`（按三轴旋转刚度比例向衬套分配 `M_hub = M_cp + r_cp × F_cp`）；时序 K1 侧仍用 `deriveComplianceSteer()` 派生等效 `compSteerDegPerKN`（`P27`） |
+| ~~compliance steer 未进时序~~ **已接线并扩展纵向/外倾柔度**（2026-11-25 Phase 3/4） | P27 已关 | `comp_steer` 改读轮胎局部侧向力 `Fy_t` 并统一前后柔顺转向符号（`-kCompSteer_F·Fy_t` 前轮增加不足转向、`+kCompSteer_R·Fy_t` 后轮）；Phase 4 进一步从衬套矩阵派生并注入制动纵向束角柔度（`longCompToeDegPerKN` ← `_FxPrev`，受 `S.longCompliance !== false` 门控）与侧向外倾柔度退化（`camberCompDegPerKN` ← `_FyPrev`，受 `S.camberCompliance !== false` 门控），均质直道保持零偏航 |
+| ~~四内核轮胎口径不一致~~ **工作台已统一且支持前后分轴配方**（2026-11-25 Phase 3/4） | P18 部分关闭 | 经 `PERF.apply()` 激活分级包络时自动置 `S.tireMuFromParams=true`，统一 K1 与 K2/K3 轮胎 `μ=Fy0/FzNom` 口径；Phase 4 新增前后分轴独立配方（`TIRE_LAB` `userTireF`/`userTireR`、`resolveTireParams(axle)`、`solveQuasiStatic` 及两端 `front_tire`/`rear_tire`），裸 `10b` 仍保留 `tireMuFromParams === true` opt-in 基准锚。**仍欠**：`By·tanα` vs `By·α` 统一 |
+| 2026-11-20 / 2026-11-25 | **车能力表（P29）+ 4 通道 ABS + 双轴差速/遥测进 AI** | 新增 `CAR_CAPABILITY` 实测能力包络与 4 通道 ABS；Phase 4 将 `diffF`/`diffR` 映射到 K3 `VehiclePlanar`、`25/27` 采集 `telemetrySummary`（ABS/US-OS/滑移率/悬空）进 `ANALYSIS_V2`/`prompt.md`，并以 `[0,1]` 归一化多目标优化耦合 `brk_f` 与 `best_chassis` 全字段 AI 闭环 | 持续优化实车标定与多圈自适应控制 |
 | **翻默认**（2026-11-19） | pitch + roll 已翻默认；tireMu 仍 opt-in | 全开 `test_lap_15dof` **4/23**（车打转、侧偏 87°）；轮胎 +11% 抓地不足以抵消载荷转移失稳；根因＝驾驶员模型无载荷/抓地反馈。方正＝驾驶员模型升级后圈速 23/23。影响面（formula）：侧倾 −0.566→**−0.506°**（−10.6%）、峰值 ay 0.912→**0.860 g**（−5.7%）、T63 36→**52 ms**（+44%）、主频不变。**tireMu 仍 opt-in**：其 `gripScale` 已含轮胎标定，直接乘 μ 会双重计入（实测 2.344=1.875×1.25），需单独设计 μ 语义 |
 | 台架三链路互不相连 | P9 | 台架数据无法互证 |
 | **姿态量无绝对锚**（侧倾角/轮荷转移分布） | 本轮新增 | 物理改动在回归面上静默（ARB 统一致侧倾 −33~41%，24 项门禁零反应） |
