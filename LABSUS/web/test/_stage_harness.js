@@ -18,8 +18,10 @@ const vm = require('vm');
 
 /** 默认加载 01~11（与 test_15dof_steady 同一份清单）；10b = P2 拆出的车辆物理内核 */
 const MODULES_01_11 = ['01-core.js', '02-presets.js', '03-mechanism.js', '04-dynamics.js',
-  '05-scene3d.js', '06-ui-panels.js', '07-plots.js', '08-interact.js',
-  '09-track.js', '10-eval.js', '10b-vehicle-core.js', '11-stages.js'];
+  '05-scene3d.js', '05a-viewport2d.js', '06-ui-panels.js', '06b-engine-client.js', '06c-analysis-panels.js', '07-plots.js', '08-interact.js',
+  '09-track.js', '09b-track-stage.js', '10-eval.js', '10a-track-paths.js', '10b-vehicle-core.js',
+  '11-stages.js', '11b-slope-render.js', '11b-stage-slope.js', '11c-stage-skidpad.js',
+  '11d-circuit-scenery.js', '11e-circuit-render.js', '11f-stage-circuit.js', '11g-stage-telemetry.js', '11h-stage-bootstrap.js'];
 
 function makeCtx2D() {
   const grad = { addColorStop() {} };
@@ -78,9 +80,10 @@ function makeFakeEl() {
  * @param {string[]} [files] 模块清单，缺省 MODULES_01_11
  * @returns {{ctx: object, run: Function, G: number, mkCtrl: Function, ENV_FLAT: object}}
  */
-function loadStage(files) {
+function loadStage(files, opts) {
   const fakeEl = makeFakeEl();
   const elCache = new Map();
+  const o = opts || {};
   const sb = {
     Math, JSON, Date, Number, String, Boolean, Array, Object, Error,
     Map, Set, WeakMap, RegExp, Symbol, Promise, Proxy, Reflect,
@@ -91,9 +94,9 @@ function loadStage(files) {
     cancelAnimationFrame: () => {},
     performance: { now: () => Date.now() },
     devicePixelRatio: 1,
-    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    localStorage: o.localStorage || { getItem: () => null, setItem() {}, removeItem() {} },
     navigator: { userAgent: 'node', maxTouchPoints: 0 },
-    location: { href: 'http://127.0.0.1:714/dwb-pro-fullchassis.html', protocol: 'http:', search: '' },
+    location: { href: 'http://127.0.0.1:714/dwb-pro-v4.html', protocol: 'http:', search: '' },
     fetch: () => Promise.reject(new Error('no network in test')),
     alert: () => {}, confirm: () => true, prompt: () => null,
     addEventListener: () => {}, removeEventListener: () => {},
