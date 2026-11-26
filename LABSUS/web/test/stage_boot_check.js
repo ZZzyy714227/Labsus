@@ -156,7 +156,7 @@ function runChecks(webDir, ok, fail, opts) {
   const log = (opts && opts.log) || (() => {});
   const CANVAS_IDS = new Set(['slopeCanvas', 'skidpadCanvas', 'circuitCanvas', 'evalRadarCanvas']);
 
-  const shellPath = path.join(webDir, 'dwb-pro-fullchassis.html');
+  const shellPath = path.join(webDir, 'dwb-pro-v4.html');
   if (!fs.existsSync(shellPath)) { fail('G14: shell 不存在'); return; }
   const shellSrc = fs.readFileSync(shellPath, 'utf8');
   const order = [...shellSrc.matchAll(/<script\s+src="([^"]+)"><\/script>/g)].map(m => m[1]);
@@ -183,7 +183,7 @@ function runChecks(webDir, ok, fail, opts) {
     devicePixelRatio: 1,
     localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
     navigator: { userAgent: 'node', maxTouchPoints: 0 },
-    location: { href: 'http://127.0.0.1:714/dwb-pro-fullchassis.html', protocol: 'http:', search: '' },
+    location: { href: 'http://127.0.0.1:714/dwb-pro-v4.html', protocol: 'http:', search: '' },
     fetch: () => Promise.reject(new Error('no network in test')),
     alert: () => {}, confirm: () => true, prompt: () => null,
     addEventListener: () => {}, removeEventListener: () => {},
@@ -317,8 +317,12 @@ function runChecks(webDir, ok, fail, opts) {
   }
 
   // ── 4) 舞台初始化/渲染失败必须上屏，而不是留一片空白 ───────────
-  const stagesSrc = fs.existsSync(path.join(webDir, 'js', '11-stages.js'))
-    ? fs.readFileSync(path.join(webDir, 'js', '11-stages.js'), 'utf8') : '';
+  const stagesSrc = [
+    '11-stages.js', '11b-stage-slope.js', '11c-stage-skidpad.js', '11f-stage-circuit.js'
+  ].map(f => {
+    const p = path.join(webDir, 'js', f);
+    return fs.existsSync(p) ? fs.readFileSync(p, 'utf8') : '';
+  }).join('\n');
   ok(/function paintStageError\(/.test(stagesSrc), 'G14: paintStageError 辅助函数在位');
   ok(/paintStageError\("slopeCanvas"/.test(stagesSrc), 'G14: 爬坡舞台错误上屏');
   ok(/paintStageError\("skidpadCanvas"/.test(stagesSrc), 'G14: 定圆舞台错误上屏');

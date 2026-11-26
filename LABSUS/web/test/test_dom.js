@@ -25,19 +25,21 @@ function readHtml(name) {
   return fs.existsSync(p) ? fs.readFileSync(p, 'utf8') : '';
 }
 
-/** G9 拆分适配（2026-08-31）：fullchassis 已拆为薄壳 + css/ + js/ 按序 <script src> 加载。
+/** G9 拆分适配 + V4 单入口收敛：v4 已拆为薄壳 + css/ + js/ 按序 <script src> 加载。
  *  为复用全部既有源码断言，将 js/css 合成回"虚拟单文件源码"后再喂给原有检查。 */
-function readFullchassisCombined() {
-  let html = readHtml('dwb-pro-fullchassis.html');
-  const cssPath = path.join(webDir, 'css', 'fullchassis.css');
+function readV4Combined() {
+  let html = readHtml('dwb-pro-v4.html');
+  const cssPath = path.join(webDir, 'css', 'v4.css');
+  const fcCssPath = path.join(webDir, 'css', 'fullchassis.css');
   if (fs.existsSync(cssPath)) {
-    const css = fs.readFileSync(cssPath, 'utf8');
-    html = html.replace('<link rel="stylesheet" href="css/fullchassis.css">',
+    const css = (fs.existsSync(fcCssPath) ? fs.readFileSync(fcCssPath, 'utf8') + '\n' : '')
+      + fs.readFileSync(cssPath, 'utf8');
+    html = html.replace('<link rel="stylesheet" href="css/v4.css">',
                         '<style>' + css + '</style>');
   }
   const jsDir = path.join(webDir, 'js');
   const files = fs.readdirSync(jsDir).filter(f => f.endsWith('.js')).sort();
-  ok(files.length >= 11, `fullchassis: js/ 模块数 ≥ 11（实际 ${files.length}）`);
+  ok(files.length >= 11, `v4: js/ 模块数 ≥ 11（实际 ${files.length}）`);
   const inject = files.map(f =>
     `<script>\n/* === js/${f} === */\n` + fs.readFileSync(path.join(jsDir, f), 'utf8') + '\n</script>'
   ).join('\n');
@@ -64,16 +66,16 @@ function scriptBlocks(html, name) {
   return blocks;
 }
 
-// ── A. fullchassis ─────────────────────────────────────────────
+// ── A. dwb-pro-v4 (唯一前端主入口) ─────────────────────────────
 /* G9 拆分新增：薄壳结构断言（对真实磁盘文件） */
-const fcRaw = fs.readFileSync(path.join(webDir, 'dwb-pro-fullchassis.html'), 'utf8');
-ok(/<script src="js\/01-core.js"><\/script>/.test(fcRaw) &&
-   /<script src="js\/11-stages.js"><\/script>/.test(fcRaw) &&
-   fcRaw.indexOf('js/01-core.js') < fcRaw.indexOf('js/11-stages.js'),
+const v4Raw = fs.readFileSync(path.join(webDir, 'dwb-pro-v4.html'), 'utf8');
+ok(/<script src="js\/01-core.js"><\/script>/.test(v4Raw) &&
+   /<script src="js\/11-stages.js"><\/script>/.test(v4Raw) &&
+   v4Raw.indexOf('js/01-core.js') < v4Raw.indexOf('js/11-stages.js'),
   'G9: 薄壳按序引用 js/ 模块（01 首位、11 末位）');
-ok(/<link rel="stylesheet" href="css\/fullchassis.css">/.test(fcRaw), 'G9: 薄壳外链 css/fullchassis.css');
-ok(!/<script>/.test(fcRaw), 'G9: 薄壳已无内联大块脚本');
-const fc = readFullchassisCombined();
+ok(/<link rel="stylesheet" href="css\/v4\.css">/.test(v4Raw), 'G9: 薄壳外链 css/v4.css');
+ok(!/<script>/.test(v4Raw), 'G9: 薄壳已无内联大块脚本');
+const fc = readV4Combined();
 /* G12（2026-08-31）：F-44 textContent 化的配套断言——静态标签必须走 EH()，禁止 E() 直传 HTML 字符串 */
 ok(/function EH\(t,c,html\)/.test(fc), 'G12: EH 静态结构 helper 在位');
 ok(!/E\("div","chk",'<i>/.test(fc), 'G12: chkList 不再经 textContent 字面渲染标签');
@@ -165,7 +167,7 @@ ok(/this\.wb\s*\*\s*\(_mr\s*\/\s*\(_mf\s*\+\s*_mr\)\)/.test(fc),
    渲染层消费）。引擎侧由 tests/test_tire_width_balance.py 数值钉死。 */
 ok(/const kW_F\s*=\s*widthScale\(/.test(fc) && /const kW_R\s*=\s*widthScale\(/.test(fc),
   'fullchassis: 03-mechanism 准静态 Cα 带按轴胎宽系数 kW_F/kW_R');
-ok(/magicFormula\(Fz,\s*alpha,\s*kappa,\s*mu_peak\s*=\s*1\.35,\s*axleScale\s*=\s*1\)/.test(fc),
+ok(/magicFormula\(Fz,\s*alpha,\s*kappa,\s*mu_peak\s*=\s*1\.35,\s*axleScale\s*=\s*1(?:\s*,|\))/.test(fc),
   'fullchassis: 11-stages magicFormula 接受 axleScale（只放大 By，不动峰值 D）');
 ok(/axleScale\s*\*\s*tp\.By\s*\*\s*Math\.tan\(alpha\)/.test(fc),
   'fullchassis: 11-stages 侧向归一化滑移乘 axleScale');
@@ -175,67 +177,6 @@ ok(/const b=L\*\(fms\/\(fms\+rms\)\)/.test(fc),
   'fullchassis: 09-track quasiLoads 的 a/b 与引擎同源（M5 对调修复已同步到 TPHYS）');
 ok(/data-cam="nose"/.test(fc) && /data-cam="wheel"/.test(fc) && /data-cam="rear"/.test(fc) && /data-cam="heli"/.test(fc),
   'fullchassis: 8 种赛道动力学与悬架特写机位在位');
-
-// ── B. allinone ────────────────────────────────────────────────
-const ai = readHtml('dwb-pro-allinone.html');
-/* G12：allinone 同套断言 */
-ok(/function EH\(t,c,html\)/.test(ai), 'allinone: EH 静态结构 helper 在位');
-ok(!/E\("div","chk",'<i>/.test(ai), 'allinone: chkList 不再字面渲染标签');
-ok(!/E\("span",null,zh\+' <u>/.test(ai), 'allinone: ro 读数标签不再字面渲染 <u>');
-scriptBlocks(ai, 'allinone');
-ok(ai.includes('const TPHYS'), 'allinone: TPHYS 闭包存在');
-/* M5：allinone 的定位声明必须留在文件里（冻结快照 + 对拍锚 + 不做功能同步） */
-ok(/冻结快照/.test(ai), 'allinone: 冻结快照定位声明在位（防被误当 js/ 的功能镜像）');
-/* M5：内联 TPHYS 的缺省轮胎常数必须与 js/09-track.js 同构。
-   这是唯一允许的"同步"——全部其它模块增量都不得搬进 allinone（对拍锚红线）。 */
-(function () {
-  const num = (src, re, tag) => { const m = src.match(re); if (!m) { failures.push(tag); return null; } return m[1]; };
-  const aiB = num(ai, /function mfSetup\(p\)\{[\s\S]{0,600}?p\.By!==undefined\?p\.By:(\d+)/, 'allinone: mfSetup By 缺省未找到');
-  const jsB = num(fc, /function mfSetup\(p\)\{[\s\S]{0,600}?p\.By!==undefined\?p\.By:(\d+)/, 'fullchassis: mfSetup By 缺省未找到');
-  const aiD = num(ai, /function mfSetup\(p\)\{[\s\S]{0,600}?D0=p\.Fy0\|\|(\d+)/, 'allinone: mfSetup Fy0 缺省未找到');
-  const jsD = num(fc, /function mfSetup\(p\)\{[\s\S]{0,600}?D0=p\.Fy0\|\|(\d+)/, 'fullchassis: mfSetup Fy0 缺省未找到');
-  ok(aiB !== null && aiB === jsB, 'allinone: mfSetup By 缺省与 09-track.js 同构 (' + aiB + ' vs ' + jsB + ')');
-  ok(aiD !== null && aiD === jsD, 'allinone: mfSetup Fy0 缺省与 09-track.js 同构 (' + aiD + ' vs ' + jsD + ')');
-})();
-/* TPHYS 闭包可在沙箱中求值，且导出 run/makeSimContext */
-(function () {
-  const marker = 'const TPHYS = (function(){';
-  const start = ai.indexOf(marker);
-  if (start < 0) { failures.push('allinone: TPHYS 闭包不可抽取'); return; }
-  const end = ai.indexOf('\n})();', start);
-  if (end < 0) { failures.push('allinone: TPHYS 闭包未闭合'); return; }
-  checks++;
-  try {
-    const sandbox = { console: { log() {}, warn() {}, error() {} }, Math, JSON, isFinite, NaN, Infinity, Number };
-    vm.createContext(sandbox);
-    vm.runInContext(ai.slice(start, end + '\n})();'.length) + '\nthis.__T = TPHYS;', sandbox);
-    const T = sandbox.__T;
-    ok(T && typeof T.run === 'function', 'allinone: TPHYS.run 可导出');
-    ok(T && typeof T.makeSimContext === 'function', 'allinone: TPHYS.makeSimContext 可导出');
-  } catch (e) {
-    failures.push('allinone: TPHYS 闭包求值失败：' + e.message);
-  }
-})();
-ok(ai.includes('if(!(d<=r))r=d'), 'allinone: F-01 NaN 安全残差在位');
-ok(/_stageAutoDone/.test(ai), 'allinone: F-51 ?stage 一次性 flag 在位');
-ok(!/this\.alphaLat\[w\]\s*\+=\s*dt\*\(vx\/this\.LsT\)/.test(ai),
-  'allinone: F-22 旧松弛推进已移出 derivs');
-ok(/1-Math\.exp\(-dt\*vxNow\/sig\)/.test(ai), 'allinone: F-24 解析松弛推进在位');
-ok(ai.includes('Math.max(0.3,this.LsT)'), 'allinone: F-24 σ 地板在位');
-/* R-0830-3 波次新增修复的回访断言 */
-ok(/F-28|karb_f:kf\*1000/.test(ai), 'allinone: F-28 TPHYS ARB 刚度注入');
-ok(/F-38|isFinite\(p\.x\)/.test(ai), 'allinone: F-38 赛道路点字段/有限性校验');
-ok(/F-44|\.textContent=h/.test(ai), 'allinone: F-44 E() innerHTML→textContent');
-ok(/F-54|TRK\.lookahead/.test(ai), 'allinone: F-54 预瞄增益真状态');
-ok(/F-57|TRK\._acc/.test(ai), 'allinone: F-57 回放倍率时间累积');
-ok(/F-20|simulate\(S\.play\?dt:0\)/.test(ai), 'allinone: F-20 暂停真正冻结积分');
-ok(/F-21|cosCam/.test(ai), 'allinone: F-21 stepDyn 轻量接地点 z');
-ok(/F-04|rck\.lastTheta/.test(ai), 'allinone: F-04 摇臂分支最近根连续性');
-/* Milestone 1 / FSAE 赛道升级新增断言 */
-ok(/autocross:\{zh:"FSAE 官方 Autocross/.test(ai), 'allinone: FSAE Autocross 预设在位');
-ok(/skidpad8:\{zh:"FSAE 官方 8字定圆/.test(ai), 'allinone: FSAE 8字定圆 预设在位');
-ok(/accel:\{zh:"FSAE 官方 75m 加速/.test(ai), 'allinone: FSAE 75m加速 预设在位');
-ok(/shanghai:\{zh:"上海国际赛车场/.test(ai), 'allinone: Shanghai 5.45km 全赛道预设在位');
 
 /* ══════════════════════════════════════════════════════════════════
  * G14（2026-08-31）F-61：模块加载顺序 / 跨模块前向引用 / 舞台可启动检查
@@ -290,18 +231,6 @@ ok(/us_grad_deg_per_g/.test(engChassis) && /jacking_heave_mm/.test(engChassis),
   'engine: chassis solve 输出 US Gradient / Jacking');
 ok(/us_curve: dict\[str, list\]/.test(engModels), 'engine: ChassisPoseResponse.us_curve 字段在位');
 ok(/_us_curve\(req\.vehicle/.test(engChassis), 'engine: solve_chassis 输出 us_curve 扫掠');
-ok(/let TIRE_MF_QS/.test(ai) && /usGrad: usGrad/.test(ai) && /jackingN: jackingN/.test(ai),
-  'allinone: 准静态 US Gradient / Jacking 同构同步');
-ok(/roUsGrad/.test(ai) && /roJacking/.test(ai), 'allinone: US Gradient / Jacking 读数在位');
-ok(/function applyTireCalib/.test(ai) && /buildTireCalibPanel\(host\)/.test(ai),
-  'allinone: 轮胎实测标定链同构（面板 + 应用函数）');
-ok(/buildKcMeasuredPanel\(host\)/.test(ai) && /function kcMeasuredRMS/.test(ai),
-  'allinone: K&C 台架对拍链同构');
-ok(/function usSweepCompute/.test(ai) && /function plotUsCurve/.test(ai)
-   && /usCurvePlot/.test(ai), 'allinone: δ-ay 特性图链路同构');
-ok(/function rollSteerRate/.test(ai) && /function bushPayload/.test(ai)
-   && /buildBushingCalibPanel\(host\)/.test(ai),
-  'allinone: δ-ay 完整版 + 衬套标定链同构');
 
 require('./stage_boot_check')(webDir, ok, failures.push.bind(failures), { log(){} });
 
@@ -368,7 +297,7 @@ require('./test_tire_wiring')(webDir, ok, failures.push.bind(failures), { log(){
    这是"从能算到能设计"的入口，删掉或退化成空壳不会让任何数值测试失败，
    所以在这里钉住四件事：面板在位 / 目标量口径与读数同源 / 参数精确还原 / 分栏路由。 */
 {
-  const uiSrc = fs.readFileSync(path.join(__dirname, '..', 'js', '06-ui-panels.js'), 'utf8');
+  const uiSrc = fs.readFileSync(path.join(__dirname, '..', 'js', '06c-analysis-panels.js'), 'utf8');
   const arrSrc = fs.readFileSync(path.join(__dirname, '..', 'js', '12-v4-arrange.js'), 'utf8');
   ok(/function buildSensitivityPanel\(/.test(uiSrc), 'M9: 灵敏度扫描面板构建函数在位');
   ok(/function runSensitivitySweep\(/.test(uiSrc), 'M9: 扫描引擎在位');
@@ -397,7 +326,7 @@ require('./test_tire_wiring')(webDir, ok, failures.push.bind(failures), { log(){
 
 /* ── M10（2026-09-20）· 方案库与对比（T1-2）结构守卫 ─────────────────── */
 {
-  const uiSrc = fs.readFileSync(path.join(__dirname, '..', 'js', '06-ui-panels.js'), 'utf8');
+  const uiSrc = fs.readFileSync(path.join(__dirname, '..', 'js', '06c-analysis-panels.js'), 'utf8');
   const arrSrc = fs.readFileSync(path.join(__dirname, '..', 'js', '12-v4-arrange.js'), 'utf8');
   ok(/function buildSetupPanel\(/.test(uiSrc), 'M10: 方案库面板在位');
   ok(/const SETUPS = \{ lsKey: "labsus-setups-v1"/.test(uiSrc), 'M10: 方案库存 localStorage（跨会话）');
@@ -420,7 +349,7 @@ require('./test_tire_wiring')(webDir, ok, failures.push.bind(failures), { log(){
 
 /* ── M12（2026-09-20）· E12 双参数交互扫描 + E13 报告补节 结构守卫 ─────── */
 {
-  const uiSrc = fs.readFileSync(path.join(__dirname, '..', 'js', '06-ui-panels.js'), 'utf8');
+  const uiSrc = fs.readFileSync(path.join(__dirname, '..', 'js', '06c-analysis-panels.js'), 'utf8');
   const evSrc = fs.readFileSync(path.join(__dirname, '..', 'js', '10-eval.js'), 'utf8');
   const arrSrc = fs.readFileSync(path.join(__dirname, '..', 'js', '12-v4-arrange.js'), 'utf8');
   ok(/function buildSens2Panel\(/.test(uiSrc), 'M12: 双参数交互面板在位');
@@ -562,7 +491,8 @@ require('./test_tire_wiring')(webDir, ok, failures.push.bind(failures), { log(){
 
 // ── Stage 2: 全车型 3D WebGL (Formula / Baja / GT3) & 3D 力学叠加守卫 ───
 {
-  const glSrc = fs.readFileSync(path.join(webDir, 'js/05b-car3d-webgl.js'), 'utf8');
+  const glSrc = fs.readFileSync(path.join(webDir, 'js/05b-car3d-webgl.js'), 'utf8')
+    + '\n' + fs.readFileSync(path.join(webDir, 'js/05d-car3d-vehicles.js'), 'utf8');
   const uiSrc = fs.readFileSync(path.join(webDir, 'js/06-ui-panels.js'), 'utf8');
   ok(/\["formula",\s*"baja",\s*"gt3",\s*"gt3_sport"\]\.includes/.test(glSrc),
     'car3d-webgl: supportsCurrentVehicle 覆盖 formula/baja/gt3/gt3_sport');
@@ -576,17 +506,16 @@ require('./test_tire_wiring')(webDir, ok, failures.push.bind(failures), { log(){
 
 // ── Stage 3 & Stage 4 模块 · 搜索 · 反馈 · 手册浮窗断言 ──
 {
-  const fcHtml = fs.readFileSync(path.join(__dirname, '..', 'dwb-pro-fullchassis.html'), 'utf8');
   const v4Html = fs.readFileSync(path.join(__dirname, '..', 'dwb-pro-v4.html'), 'utf8');
   const arrSrc = fs.readFileSync(path.join(__dirname, '..', 'js', '12-v4-arrange.js'), 'utf8');
   const uiSrc = fs.readFileSync(path.join(__dirname, '..', 'js', '06-ui-panels.js'), 'utf8');
   const cssSrc = fs.readFileSync(path.join(__dirname, '..', 'css', 'fullchassis.css'), 'utf8');
   const v4Css = fs.readFileSync(path.join(__dirname, '..', 'css', 'v4.css'), 'utf8');
 
-  ok(fcHtml.includes('22-optimizer.js') && v4Html.includes('22-optimizer.js'),
-    'Stage 4: 22-optimizer.js 已在双 HTML 入口引入');
-  ok(fcHtml.includes('23-long-bench.js') && v4Html.includes('23-long-bench.js'),
-    'Stage 4: 23-long-bench.js 已在双 HTML 入口引入');
+  ok(v4Html.includes('22-optimizer.js'),
+    'Stage 4: 22-optimizer.js 已在 V4 入口引入');
+  ok(v4Html.includes('23-long-bench.js'),
+    'Stage 4: 23-long-bench.js 已在 V4 入口引入');
   ok(/id="v4Lsearch"/.test(arrSrc) && !/🔍/.test(arrSrc) && /\.v4-lsearch/.test(v4Css),
     'Stage 4: 左栏参数搜索 #v4Lsearch（无 emoji）与样式在位');
   ok(/just-chg/.test(uiSrc) && /\.ctl\.just-chg>label/.test(cssSrc),

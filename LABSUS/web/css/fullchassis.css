@@ -2070,6 +2070,7 @@ canvas.plot{display:block;width:100%;height:150px;background:var(--well);border:
 }
 .fsae-seg-group {
   display: inline-flex;
+  flex-wrap: wrap;
   gap: 4px;
   background: rgba(255, 255, 255, 0.04);
   padding: 2px;

@@ -19,11 +19,15 @@
 
     <!-- 车型平台 -->
     <div class="cell slim"><i>车型平台</i>
-      <select id="topVehSelect" style="background:transparent;border:none;color:var(--pri);font:600 11px var(--font-ui);cursor:pointer;outline:none;" onchange="loadVehiclePreset(this.value)">
-        <option value="formula">🏎️ Formula SAE (方程式)</option>
+      <select id="topVehSelect" style="background:transparent;border:none;color:var(--pri);font:600 11px var(--font-ui);cursor:pointer;outline:none;" onchange="loadVehiclePreset(this.value, {interactive:true, applyPowertrain:true, playStarter:true})">
+        <option value="formula">🏎️ Formula SAE (推杆方程式)</option>
+        <option value="formula_ev">⚡ Formula-E EV (双电机拉杆)</option>
+        <option value="lmp_hybrid">🚀 LMP1-H (前推后拉P4混动)</option>
         <option value="gt3">🏁 FIA GT3 (赛车模式)</option>
-        <option value="gt3_sport">🚗 FIA GT3 (日常模式)</option>
-        <option value="baja">🏜️ SAE Baja (越野赛车)</option>
+        <option value="gt3_sport">🚗 FIA GT3 (街道混动)</option>
+        <option value="drift_v8">🔥 Drift V8 (6.2L烧胎漂移)</option>
+        <option value="baja">🏜️ SAE Baja (管架越野)</option>
+        <option value="trophy_truck">🦖 Trophy Truck (7.0L飞跃重卡)</option>
       </select>
       <button id="tireLabBtn" class="v4-mini" onclick="if(typeof TIRE_LAB!=='undefined')TIRE_LAB.open()" title="自定义轮胎/轮毂尺寸与参数">🛞 轮胎</button>
       <button id="ptLabBtn" class="v4-mini" onclick="if(typeof POWERTRAIN!=='undefined')POWERTRAIN.open()" title="自定义动力总成（架构/ICE/电机/变速箱）">🔧 动力</button>
@@ -65,6 +69,8 @@
     <button id="evalModalBtn" class="v4-mini" title="查看全维度悬架工程评价与AI调校建议">📊 评价报告</button>
     <button id="fullReportBtn" class="v4-mini" style="background:linear-gradient(135deg,rgba(37,99,235,0.28),rgba(124,58,237,0.28));border-color:rgba(96,165,250,0.65);color:#93c5fd;font-weight:700;" title="一键串联全部 K&C、台架、能力包络与 FSAE 动态赛分析，生成 AI 终极报告">🚀 一键全量分析</button>
     <button id="pureSuspTg" class="v4-mini" title="切换纯悬架透视 (隐藏车架与外围附件)">透视</button>
+    <button id="audioToggleBtn" class="v4-mini labsus-audio-toggle on" title="切换物理合成实时音效 / 静音 (快捷键: M)">🔊 音效: 开 (M)</button>
+    <button id="audioMixerBtn" class="v4-mini labsus-audio-mixer-btn" title="打开声效多通道混音与调试面板">🎛️ 混音</button>
     <button id="v4ThemeBtn" title="配色方案选择">🎨</button>
     <div id="themeTg" class="theme-tg" title="切换浅色 / 深色模式"><i></i></div>
     <div class="cell slim"><i>fps</i><b id="tbFps">--</b></div>
@@ -91,14 +97,16 @@
             <button data-car3d-mode="xray">半透</button>
             <button data-car3d-mode="wire">线框</button>
           </div>
-          <div class="car3d-swatches" title="赛车涂装配色">
-            <button class="car3d-dot on" data-car3d-livery="green" style="background:#0e6b3a" title="竞速绿"></button>
-            <button class="car3d-dot" data-car3d-livery="red" style="background:#b91c1c" title="赛道红"></button>
-            <button class="car3d-dot" data-car3d-livery="blue" style="background:#1d4ed8" title="深海蓝"></button>
-            <button class="car3d-dot" data-car3d-livery="cyan" style="background:#0284c7" title="实验室青"></button>
-            <button class="car3d-dot" data-car3d-livery="pearl" style="background:#dbe3ec" title="钛银白"></button>
-            <button class="car3d-dot" data-car3d-livery="carbon" style="background:#1e242e" title="暗夜碳纤"></button>
+          <div class="car3d-swatches" title="赛车涂装与物理配置模式切换">
+            <button class="car3d-dot on" data-car3d-livery="green" style="background:#0e6b3a" title="竞速绿 · 均衡标准模式 (T4/P4)"></button>
+            <button class="car3d-dot" data-car3d-livery="red" style="background:#b91c1c" title="赛道红 · 狂暴攻弯过转向 (T5/P5 · 硬后轴)"></button>
+            <button class="car3d-dot" data-car3d-livery="blue" style="background:#1d4ed8" title="深海蓝 · 稳健耐力防滑 (T4/P4 · 强回弹)"></button>
+            <button class="car3d-dot" data-car3d-livery="cyan" style="background:#0284c7" title="实验室青 · 高下压贴地王 (+45% Aero · T5)"></button>
+            <button class="car3d-dot" data-car3d-livery="pearl" style="background:#dbe3ec" title="钛银白 · 飞坡长行程王 (±40%行程 · 1.65×抗冲击)"></button>
+            <button class="car3d-dot" data-car3d-livery="carbon" style="background:#1e242e" title="暗夜碳纤 · 减重极速火箭 (-7%车重 · -25%风阻 · P5+)"></button>
           </div>
+          <span id="liveryModePill" class="car3d-livery-pill" title="当前颜色对应的物理调教模式">竞速绿 · 均衡标准</span>
+          <button id="liveryTuneBtn" class="v4-mini on" title="切换颜色时自动切换整车机械/气动/动力配置" style="font-size:10px;padding:2px 6px;">⚙ 配色联动: 开</button>
         </div>
         <div class="v4-sp"></div>
         <span id="v4VpTitle" style="font:500 10px var(--font-ui);color:var(--ink-2)">正视图 FRONT VIEW</span>
@@ -236,6 +244,8 @@
         <button class="c-toggle-panel-btn" id="btn_toggle_fullscreen" title="一键纯净全屏赛道 / 还原面板 (快捷键: F)">🔲 纯净全屏</button>
       </div>
 
+      <button class="skidpad-action-btn labsus-audio-toggle on" id="circuitAudioBtn" data-compact="1" title="切换声浪音效 / 静音 (快捷键: M)">🔊 音效</button>
+      <button class="skidpad-action-btn labsus-audio-mixer-btn" id="circuitMixerBtn" data-compact="1" title="分通道混音与调试">🎛️</button>
       <button class="skidpad-action-btn" id="circuitPlayBtn">⏸ 暂停</button>
       <button class="skidpad-action-btn skidpad-exit-btn" id="circuitExitBtn" onclick="closeCircuitStage()">✖ 退出舞台</button>
     </div>
@@ -274,23 +284,43 @@
           <div class="c-veh-grid">
             <button class="c-veh-btn on" data-veh="formula" id="c_veh_formula">
               <span class="c-veh-icon">🏎️</span>
-              <span class="c-veh-name">方程式赛车</span>
-              <span class="c-veh-desc">235kg 推杆高频</span>
+              <span class="c-veh-name">Formula SAE</span>
+              <span class="c-veh-desc">235kg 推杆高频I4</span>
+            </button>
+            <button class="c-veh-btn" data-veh="formula_ev" id="c_veh_formula_ev">
+              <span class="c-veh-icon">⚡</span>
+              <span class="c-veh-name">Formula-E EV</span>
+              <span class="c-veh-desc">440kW 拉杆矢量四驱</span>
+            </button>
+            <button class="c-veh-btn" data-veh="lmp_hybrid" id="c_veh_lmp_hybrid">
+              <span class="c-veh-icon">🚀</span>
+              <span class="c-veh-name">LMP1-H 混动</span>
+              <span class="c-veh-desc">P4电驱 + 6800N地效</span>
             </button>
             <button class="c-veh-btn" data-veh="gt3" id="c_veh_gt3">
-              <span class="c-veh-icon">🏎️</span>
+              <span class="c-veh-icon">🏁</span>
               <span class="c-veh-name">FIA GT3 赛车</span>
-              <span class="c-veh-desc">1250kg 大口径ARB</span>
+              <span class="c-veh-desc">4.0L V8 强下压ARB</span>
             </button>
             <button class="c-veh-btn" data-veh="gt3_sport" id="c_veh_gt3_sport">
               <span class="c-veh-icon">🚗</span>
-              <span class="c-veh-name">GT3 公路运动</span>
-              <span class="c-veh-desc">1350kg 兼顾平顺</span>
+              <span class="c-veh-name">GT3 街道混动</span>
+              <span class="c-veh-desc">1350kg P3舒适平顺</span>
+            </button>
+            <button class="c-veh-btn" data-veh="drift_v8" id="c_veh_drift_v8">
+              <span class="c-veh-icon">🔥</span>
+              <span class="c-veh-name">Drift V8 漂移</span>
+              <span class="c-veh-desc">780Nm 锁差大舵角</span>
             </button>
             <button class="c-veh-btn" data-veh="baja" id="c_veh_baja">
-              <span class="c-veh-icon">🚜</span>
-              <span class="c-veh-name">巴哈越野车</span>
-              <span class="c-veh-desc">长行程全地形</span>
+              <span class="c-veh-icon">🏜️</span>
+              <span class="c-veh-name">SAE Baja 越野</span>
+              <span class="c-veh-desc">管架 4L 低速脱困</span>
+            </button>
+            <button class="c-veh-btn" data-veh="trophy_truck" id="c_veh_trophy_truck">
+              <span class="c-veh-icon">🦖</span>
+              <span class="c-veh-name">Trophy Truck</span>
+              <span class="c-veh-desc">7.0L ±165mm重卡</span>
             </button>
           </div>
         </div>
@@ -740,6 +770,8 @@
         <label>回转方向</label>
         <button class="skidpad-dir-btn" id="skidpadDirBtn">🔄 逆时针 (CCW)</button>
       </div>
+      <button class="skidpad-action-btn labsus-audio-toggle on" id="skidpadAudioBtn" data-compact="1" title="切换声浪音效 / 静音 (快捷键: M)">🔊 音效</button>
+      <button class="skidpad-action-btn labsus-audio-mixer-btn" id="skidpadMixerBtn" data-compact="1" title="分通道混音与调试">🎛️</button>
       <button class="skidpad-action-btn" id="skidpadPlayBtn">⏸ 暂停</button>
       <button class="skidpad-action-btn skidpad-exit-btn" id="skidpadExitBtn">✖ 退出舞台</button>
     </div>
@@ -829,6 +861,8 @@
 
       <button class="slope-action-btn" id="slopeTuneToggleBtn" title="打开/收起实时悬架调校抽屉">🛠️ 悬架调校</button>
       <button class="slope-action-btn" id="slopeResetBtn" title="重置赛车位置与工况统计 (快捷键 R)">🔄 重置</button>
+      <button class="slope-action-btn labsus-audio-toggle on" id="slopeAudioBtn" data-compact="1" title="切换声浪音效 / 静音 (快捷键: M)">🔊 音效</button>
+      <button class="slope-action-btn labsus-audio-mixer-btn" id="slopeMixerBtn" data-compact="1" title="分通道混音与调试">🎛️</button>
       <button class="slope-action-btn" id="slopePlayBtn">⏸ 暂停</button>
       <button class="slope-action-btn slope-exit-btn" id="slopeExitBtn">✖ 退出舞台</button>
     </div>
@@ -1067,17 +1101,26 @@
         <div class="fsae-seg-group">
           <button class="fsae-ev-btn on" data-ev="accel" title="FSAE D5: 75m 静止起步直线加速赛 + ≥75m 制动区">⚡ 直线加速 (75m)</button>
           <button class="fsae-ev-btn" data-ev="skidpad" title="FSAE D6: 双切圆 18.25m 八字绕环（右2圈+左2圈）">∞ 八字绕环 (Skidpad)</button>
-          <button class="fsae-ev-btn" data-ev="autocross" title="FSAE D7: 窄道桩桶单圈赛（含 FSG / FSI 官方数据 + FSC 标准赛道）">🏁 单圈赛 (Autocross)</button>
+          <button class="fsae-ev-btn" data-ev="slalom" title="FSAE D7 专项: 6桩蛇形绕桩 (12m 规则桩距，84m 计时，评估瞬态横摆与换向响应)">🐍 蛇形绕桩 (Slalom)</button>
+          <button class="fsae-ev-btn" data-ev="dlc" title="ISO 3888-2 双移线紧急避障：75+ km/h 连续急变道，评估瞬态横摆阻尼与换道稳定性">🔀 双移线避障</button>
+          <button class="fsae-ev-btn" data-ev="trail_brake" title="65m 加速接 R32→R7.2m 渐缩弯重刹入弯，评估联合滑移摩擦圆与俯仰载荷转移">🛑 弯中重刹</button>
+          <button class="fsae-ev-btn" data-ev="autocross" title="FSAE D7: 窄道桩桶单圈赛（FSG / FSI / FSC 全新28弯 / 技术S弯双绕桩 / 复合耐力）">🏁 单圈赛 (Autocross)</button>
           <button class="fsae-ev-btn" data-ev="combined" title="依次自动跑完 直线加速 → 八字绕环 → 单圈赛 并计算 275 分动态赛总成绩">🏆 三项组合联测</button>
         </div>
       </div>
       <div style="display:flex;align-items:center;gap:7px;">
         <select id="fsaeVehSelect" class="fsae-select" title="切换测试车型（默认 Formula SAE 方程式）">
           <option value="formula">🏎️ Formula SAE</option>
+          <option value="formula_ev">⚡ Formula-E EV</option>
+          <option value="lmp_hybrid">🚀 LMP1-H 混动原型</option>
           <option value="gt3">🏁 FIA GT3</option>
-          <option value="gt3_sport">🚗 GT3 公路运动</option>
+          <option value="gt3_sport">🚗 GT3 街道混动</option>
+          <option value="drift_v8">🔥 Drift V8 漂移</option>
           <option value="baja">🏜️ SAE Baja</option>
+          <option value="trophy_truck">🦖 Trophy Truck</option>
         </select>
+        <button class="skidpad-action-btn labsus-audio-toggle on" id="fsaeAudioBtn" data-compact="1" title="切换声浪音效 / 静音 (快捷键: M)">🔊 音效</button>
+        <button class="skidpad-action-btn labsus-audio-mixer-btn" id="fsaeMixerBtn" data-compact="1" title="分通道混音与调试">🎛️</button>
         <button class="skidpad-action-btn" id="fsaeAutoBtn">🤖 自动驾驶: 开</button>
         <button class="skidpad-action-btn" id="fsaePlayBtn">⏸ 暂停</button>
         <button class="skidpad-action-btn" id="fsaeResetBtn" title="重置当前项目 (快捷键: R)">↺ 重跑</button>
@@ -1086,11 +1129,13 @@
     </div>
 
     <div class="fsae-bar-row fsae-bar-sub">
-      <div id="fsaeTrackSelectorRow" style="display:none;align-items:center;gap:6px;">
+      <div id="fsaeTrackSelectorRow" style="display:none;align-items:center;gap:6px;flex-wrap:wrap;">
         <span class="fsae-sub-lbl">单圈赛赛道:</span>
         <button class="fsae-trk-btn on" data-trk="fsg" title="GitHub MIT 开源真实数据: Formula Student Germany (~305m)">🇩🇪 FSG 德国官方 (305m)</button>
         <button class="fsae-trk-btn" data-trk="fsi" title="GitHub MIT 开源真实数据: Formula Student Italy (~215m)">🇮🇹 FSI 意大利官方 (215m)</button>
-        <button class="fsae-trk-btn" data-trk="fsc_std" title="按 FSC/FSAE 规则自研全要素单圈：3.6m道宽 / ≤80m直线 / 5桩绕桩 / 发卡弯 / 回旋弯">🇨🇳 FSC 标准单圈 (744m)</button>
+        <button class="fsae-trk-btn" data-trk="fsc_std" title="FSC D7 全要素重构：28弯 / 14发卡 / 17S折返 / 渐缩弯 / x=66 五桩绕桩 (~975m)">🇨🇳 FSC 28弯单圈 (~975m)</button>
+        <button class="fsae-trk-btn" data-trk="tech_esses" title="高密度技术单圈：25弯 / 起步4桩+回程5桩双绕桩 / 连续节奏S弯 (~822m)">🐍 技术S弯双绕桩 (~822m)</button>
+        <button class="fsae-trk-btn" data-trk="fsc_endurance" title="FSC D8 复合耐力单圈：32弯 / Bus-Stop 重刹 / 高速扫弯 / 6桩高速绕桩 (~1.21km)">🔥 FSC 复合耐力 (~1.21km)</button>
       </div>
       <div style="display:flex;align-items:center;gap:6px;">
         <span class="fsae-sub-lbl">机位:</span>
@@ -1101,6 +1146,13 @@
         <button class="fsae-cam-btn" data-cam="aerial">🚁 高空鸟瞰</button>
       </div>
       <div style="display:flex;align-items:center;gap:10px;margin-left:auto;">
+        <label class="fsae-sub-lbl">路面
+          <select id="fsaeSurfaceSelect" class="fsae-select" style="padding:2px 6px;" title="切换场地路面工况：干燥柏油 / 局部湿滑弯道 / 机场起伏接缝">
+            <option value="dry" selected>🌞 干燥高抓</option>
+            <option value="wet_patch">🌧️ 局部湿滑</option>
+            <option value="bumpy_airfield">〰️ 机场起伏接缝</option>
+          </select>
+        </label>
         <label class="fsae-sub-lbl">附着系数 μ <b id="fsaeMuVal" style="color:#7ee787;">1.35</b>
           <input type="range" id="fsaeMuSlider" min="0.80" max="1.65" step="0.05" value="1.35" style="width:76px;vertical-align:middle;margin-left:4px;">
         </label>
@@ -1120,7 +1172,7 @@
     <div class="fsae-viewport-wrap">
       <canvas id="fsaeCanvas" tabindex="0"></canvas>
       <div class="fsae-bottom-hint">
-        🎮 控制：<b>W/S/A/D</b> 接管驾驶 · <b>空格</b> 紧急制动 · <b>R</b> 重置当前项目 · <b>鼠标拖拽/滚轮</b> 环绕与缩放 · 蓝色=左侧桩桶 / 黄色=右侧桩桶 / 橙色=计时门
+        🎮 控制：<b>W/S/A/D</b> 接管驾驶 · <b>空格</b> 紧急制动 · <b>R</b> 重置当前项目 · <b>鼠标拖拽/滚轮</b> 环绕与缩放 · 蓝色=左侧桩桶 / 黄色=右侧桩桶 / 橙色=计时门 / 红橙=绕桩锥桶
       </div>
     </div>
 
@@ -1128,6 +1180,7 @@
       <div class="fsae-card">
         <div class="fsae-card-hd">📡 实时遥测与赛段状态</div>
         <div class="fsae-kv"><span>当前赛段</span><b id="fsaeHudPhase" style="color:#79c0ff;">--</b></div>
+        <div class="fsae-kv"><span>分段分段计时</span><b id="fsaeHudSectors" style="color:#d2a8ff;font-size:10.5px;">--</b></div>
         <div class="fsae-kv"><span>实时车速</span><b id="fsaeHudSpeed" style="color:#7ee787;font-size:15px;">0.0 km/h</b></div>
         <div class="fsae-kv"><span>项目计时</span><b id="fsaeHudTimer" style="color:#fde047;font-size:15px;">0.00 s</b></div>
         <div class="fsae-kv"><span>纵向 / 侧向 G</span><b id="fsaeHudAxAy">0.00 g / 0.00 g</b></div>
@@ -1162,6 +1215,27 @@
           <span>动态赛组合总分</span>
           <b id="fsaeScTotalPts">0.0 / 275.0</b>
         </div>
+        <div class="fsae-score-row" style="margin-top:6px;padding-top:6px;border-top:1px dashed rgba(48,54,61,0.85);">
+          <div>
+            <div class="fsae-sc-title">🐍 蛇形绕桩 (专项)</div>
+            <div class="fsae-sc-sub" id="fsaeScSlalomTime">--</div>
+          </div>
+          <b class="fsae-sc-pts" id="fsaeScSlalomVal" style="color:#fb923c;">--</b>
+        </div>
+        <div class="fsae-score-row">
+          <div>
+            <div class="fsae-sc-title">🔀 双移线避障 (Moose)</div>
+            <div class="fsae-sc-sub" id="fsaeScDlcTime">--</div>
+          </div>
+          <b class="fsae-sc-pts" id="fsaeScDlcVal" style="color:#38bdf8;">--</b>
+        </div>
+        <div class="fsae-score-row">
+          <div>
+            <div class="fsae-sc-title">🛑 弯中重刹 (Trail-Brake)</div>
+            <div class="fsae-sc-sub" id="fsaeScTbTime">--</div>
+          </div>
+          <b class="fsae-sc-pts" id="fsaeScTbVal" style="color:#f472b6;">--</b>
+        </div>
       </div>
 
       <div class="fsae-card">
@@ -1172,24 +1246,212 @@
   </div>
 </div>
 
+<!-- ================================ 😈 魔鬼极限多人竞速赛场 (DEVIL'S GAUNTLET / CHAOS ARENA) ================================ -->
+<div id="chaosStageModal" class="fsae-stage-modal-backdrop">
+  <div class="fsae-stage-topbar" style="border-bottom-color:rgba(244,63,94,0.45);">
+    <div class="fsae-bar-row">
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+        <span style="color:#fb7185;font-size:13.5px;font-weight:800;display:inline-flex;align-items:center;gap:6px;">
+          <span>😈</span> 魔鬼极限多人竞速赛场 · DEVIL'S GAUNTLET ARENA
+        </span>
+        <span id="chaosHudRank" class="fsae-pill" style="border-color:#f43f5e;color:#fda4af;background:rgba(244,63,94,0.16);">⏱ 排位赛</span>
+        <div class="fsae-seg-group">
+          <button class="fsae-trk-btn chaos-trk-btn on" data-ctrk="devils_gauntlet" title="开局重刹弯战 + 21m左右分叉 + +4.8m高低立交 + 垂直360°大回环 + 直道大飞坡 (~2.15km)">😈 魔鬼分叉大回环 (2.15km)</button>
+          <button class="fsae-trk-btn chaos-trk-btn" data-ctrk="sky_jumper_gp" title="东区高低立交 + 南区直道大飞坡 + 20m左右分叉 + 垂直360°天空回环 (~1.88km)">🛫 立体螺旋极速环 (1.88km)</button>
+        </div>
+      </div>
+      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+        <select id="chaosVehSelect" class="fsae-select" title="底层车型平台（支持单车型6色调教 / 六车异构混战 / 自定义参赛阵容）">
+          <option value="mixed">🎭 六车异构大乱斗 (6车不同平台)</option>
+          <option value="custom">🎛️ 自定义参赛阵容 (选车/混战)</option>
+          <option value="formula">🏎️ Formula SAE (推杆方程式)</option>
+          <option value="formula_ev">⚡ Formula-E EV (双电机矢量)</option>
+          <option value="lmp_hybrid">🚀 LMP1-H (混动地效原型)</option>
+          <option value="gt3">🏁 FIA GT3 (赛道V8)</option>
+          <option value="gt3_sport">🚗 GT3 街道混动</option>
+          <option value="drift_v8">🔥 Drift V8 (780Nm漂移)</option>
+          <option value="baja">🏜️ SAE Baja (管架越野)</option>
+          <option value="trophy_truck">🦖 Trophy Truck (7.0L飞跃重卡)</option>
+        </select>
+        <button class="skidpad-action-btn" id="chaosCustomBtn" style="border-color:#ec4899;color:#f9a8d4;" title="自由勾选2~6辆参赛车并分别为每辆车指定底盘车型与起步弹射模式">🎛️ 选车混战</button>
+        <select id="chaosLapsSelect" class="fsae-select" title="正式比赛圈数">
+          <option value="1">1 圈</option>
+          <option value="2" selected>2 圈</option>
+          <option value="3">3 圈</option>
+        </select>
+        <select id="chaosSpeedSelect" class="fsae-select" title="仿真倍速（排位赛可用 4x 快进）">
+          <option value="1" selected>1.0x</option>
+          <option value="2">2.0x</option>
+          <option value="4">4.0x ⚡</option>
+        </select>
+        <button class="skidpad-action-btn" id="chaosNitroBtn" style="border-color:#f97316;color:#fdba74;" title="仅P2~P6可用！按住或键盘 Shift / F 触发氮气（头车P1禁用）">🔥 氮气 (Shift/F)</button>
+        <button class="skidpad-action-btn" id="chaosSkipQualBtn" style="border-color:#a855f7;color:#e9d5ff;" title="跳过单圈排位，随机生成发车格并用F1五盏红灯熄灭发车">🎲 跳过排位·随机发车</button>
+        <button class="skidpad-action-btn" id="chaosWideBtn" title="收起/展开右侧遥测栏以最大化观赛视口 (快捷键: V)">⛶ 宽屏观赛</button>
+        <button class="skidpad-action-btn labsus-audio-toggle on" id="chaosAudioBtn" data-compact="1" title="切换声浪音效 / 静音 (快捷键: M)">🔊 音效</button>
+        <button class="skidpad-action-btn labsus-audio-mixer-btn" id="chaosMixerBtn" data-compact="1" title="打开分通道音效混音与调试面板（发动机/电机/轮胎滑移/碰撞音量）">🎛️ 混音</button>
+        <button class="skidpad-action-btn" id="chaosReportBtn" title="查看完赛成绩单、六车机械调教与遥测对比图表">📊 赛后报告</button>
+        <button class="skidpad-action-btn" id="chaosAutoBtn">🤖 自动竞速: 开</button>
+        <button class="skidpad-action-btn" id="chaosPlayBtn">⏸ 暂停</button>
+        <button class="skidpad-action-btn" id="chaosResetBtn" title="重新开始排位赛并五灯发车 (R)">↺ 排位重赛</button>
+        <button class="skidpad-action-btn skidpad-exit-btn" id="chaosExitBtn" onclick="closeChaosStage()">✖ 退出</button>
+      </div>
+    </div>
+
+    <div class="fsae-bar-row fsae-bar-sub">
+      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+        <span class="fsae-sub-lbl">选择主角座驾 (6色同场实车物理混战):</span>
+        <button class="fsae-ev-btn chaos-col-btn" data-cliv="green" style="border-color:#0e6b3a;">🟢 绿·均衡</button>
+        <button class="fsae-ev-btn chaos-col-btn on" data-cliv="red" style="border-color:#b91c1c;">🔴 红·攻弯</button>
+        <button class="fsae-ev-btn chaos-col-btn" data-cliv="blue" style="border-color:#1d4ed8;">🔵 蓝·稳健</button>
+        <button class="fsae-ev-btn chaos-col-btn" data-cliv="cyan" style="border-color:#0284c7;">🩵 青·高下压</button>
+        <button class="fsae-ev-btn chaos-col-btn" data-cliv="pearl" style="border-color:#cbd5e1;">🤍 白·飞坡王</button>
+        <button class="fsae-ev-btn chaos-col-btn" data-cliv="carbon" style="border-color:#4b5563;">⚫ 黑·极速火箭</button>
+      </div>
+      <div style="display:flex;align-items:center;gap:6px;margin-left:auto;">
+        <span class="fsae-sub-lbl">机位:</span>
+        <button class="fsae-cam-btn chaos-cam-btn on" data-ccam="behind">🏎️ 追尾</button>
+        <button class="fsae-cam-btn chaos-cam-btn" data-ccam="cockpit">💺 驾舱</button>
+        <button class="fsae-cam-btn chaos-cam-btn" data-ccam="chase">👑 领跑</button>
+        <button class="fsae-cam-btn chaos-cam-btn" data-ccam="wheel">🛞 车轮</button>
+        <button class="fsae-cam-btn chaos-cam-btn" data-ccam="aerial">🚁 高空</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="fsae-stage-body">
+    <div class="fsae-viewport-wrap">
+      <canvas id="chaosCanvas" tabindex="0"></canvas>
+      <div class="fsae-bottom-hint">
+        🎮 规则：先跑<b>1圈排位赛</b>定发车序 → <b>五盏红灯熄灭</b>动态发车（可随时点跳过排位随机发车） · <b>P1头车禁用氮气</b>，后车AI自主冲刺 · <b>W/S/A/D</b> 接管 · <b>V</b> 宽屏
+      </div>
+    </div>
+    <aside class="fsae-sidebar">
+      <div class="fsae-card">
+        <div class="fsae-card-hd">😈 主角状态与实时遥测</div>
+        <div class="fsae-kv"><span>当前环节 / 地段</span><b id="chaosHudPhase" style="color:#79c0ff;">--</b></div>
+        <div class="fsae-kv"><span>实时车速</span><b id="chaosHudSpeed" style="color:#7ee787;font-size:15px;">0.0 km/h</b></div>
+        <div class="fsae-kv"><span>计时 / 分支</span><b id="chaosHudTimer" style="color:#fde047;">0.0 s</b></div>
+        <div class="fsae-kv"><span>飞坡滞空 / 高度</span><b id="chaosHudAir" style="color:#38bdf8;">0 次 · 最高 0.00 m</b></div>
+        <div class="fsae-kv"><span>触底 / 落地G</span><b id="chaosHudBottomOut" style="color:#fb923c;">0 次 · 0.0 g</b></div>
+        <div class="fsae-kv"><span>氮气系统</span><b id="chaosHudNitro" style="color:#f472b6;">100%</b></div>
+      </div>
+
+      <div class="fsae-card">
+        <div class="fsae-card-hd">🏁 六色实车物理实时排行榜</div>
+        <div id="chaosStandingsList" style="display:flex;flex-direction:column;gap:4px;"></div>
+      </div>
+
+      <div class="fsae-card">
+        <div class="fsae-card-hd">🎨 当前涂装对应配置说明</div>
+        <p id="chaosHudSpec" class="fsae-rule-txt">--</p>
+      </div>
+    </aside>
+  </div>
+
+  <!-- 赛后详细数据总结、调教对比与遥测图表覆盖层 -->
+  <div id="chaosResultsOverlay" class="chaos-results-overlay">
+    <div class="chaos-res-header">
+      <div>
+        <div id="chaosResTitle" style="font-size:16px;font-weight:800;color:#fde047;">🏆 魔鬼极限竞速赛后总结与多车对比中心</div>
+        <div id="chaosResSub" style="font-size:11.5px;color:#94a3b8;margin-top:2px;">--</div>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button class="skidpad-action-btn" id="chaosResQualBtn" style="border-color:#38bdf8;color:#7dd3fc;">⏱ 再来一局 (排位+五灯)</button>
+        <button class="skidpad-action-btn" id="chaosResRandBtn" style="border-color:#a855f7;color:#e9d5ff;">🎲 随机顺位五灯发车</button>
+        <button class="skidpad-action-btn" id="chaosResCloseBtn">✖ 返回赛道视角</button>
+      </div>
+    </div>
+
+    <div id="chaosResTableWrap" class="chaos-res-card"></div>
+
+    <div class="chaos-res-card">
+      <div class="chaos-cmp-toolbar">
+        <span style="font-weight:700;color:#e2e8f0;font-size:12.5px;">🔬 双车配置与赛况 1v1 深度对比：</span>
+        <select id="chaosCmpCarA" class="fsae-select"></select>
+        <span style="color:#f43f5e;font-weight:800;">VS</span>
+        <select id="chaosCmpCarB" class="fsae-select"></select>
+      </div>
+      <div id="chaosCmpDiffCards" class="chaos-cmp-grid"></div>
+    </div>
+
+    <div class="chaos-res-charts">
+      <div class="chaos-res-card">
+        <div class="fsae-card-hd">📈 全赛道车速曲线对比 (km/h vs 赛道单圈进度 %)</div>
+        <canvas id="chaosChartSpeed" width="560" height="230" class="chaos-chart-canvas"></canvas>
+      </div>
+      <div class="chaos-res-card">
+        <div class="fsae-card-hd">⛰️ 3D高程与路线分叉 / 飞坡 / 360°环道轨迹 (m vs 进度 %)</div>
+        <canvas id="chaosChartElev" width="560" height="230" class="chaos-chart-canvas"></canvas>
+      </div>
+      <div class="chaos-res-card">
+        <div class="fsae-card-hd">🕸️ 六车多维性能指标与抗振/极速评分对比</div>
+        <canvas id="chaosChartMetrics" width="560" height="230" class="chaos-chart-canvas"></canvas>
+      </div>
+    </div>
+  </div>
+
+  <!-- 🎛️ 自定义参赛阵容与异构大混战配置面板 -->
+  <div id="chaosCustomOverlay" class="chaos-results-overlay">
+    <div class="chaos-res-header">
+      <div>
+        <div style="font-size:16px;font-weight:800;color:#f9a8d4;">🎛️ 自定义参赛阵容 &amp; 多车种混合大乱斗</div>
+        <div style="font-size:11.5px;color:#94a3b8;margin-top:2px;">勾选 2~6 个席位参赛，并为每辆赛车独立指定底盘架构、动力单元与起步弹射方案</div>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button class="skidpad-action-btn" id="chaosCustomStartQualBtn" style="border-color:#38bdf8;color:#7dd3fc;">⏱ 应用并排位发车</button>
+        <button class="skidpad-action-btn" id="chaosCustomStartGridBtn" style="border-color:#22c55e;color:#86efac;">🎲 应用并五灯直接发车</button>
+        <button class="skidpad-action-btn" id="chaosCustomCloseBtn">✖ 返回</button>
+      </div>
+    </div>
+    <div class="chaos-res-card" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+      <span style="font-size:11.5px;font-weight:700;color:#cbd5e1;">⚡ 一键热门阵容模板：</span>
+      <button class="fsae-ev-btn chaos-preset-btn" data-cpreset="allstars">🎭 六车异构全明星 (6车)</button>
+      <button class="fsae-ev-btn chaos-preset-btn" data-cpreset="pt_6styles">🔧 六大动力工坊混战 (GT3壳/6构型)</button>
+      <button class="fsae-ev-btn chaos-preset-btn" data-cpreset="ev_vs_v8">⚡ EV vs V8 巅锋对决 (4车)</button>
+      <button class="fsae-ev-btn chaos-preset-btn" data-cpreset="offroad_brawl">🏜️ Baja &amp; 重卡越野大乱斗 (4车)</button>
+      <button class="fsae-ev-btn chaos-preset-btn" data-cpreset="drift_vs_gt3">🔥 漂移 V8 vs GT3 双雄战 (2车)</button>
+      <span id="chaosCustomCountLbl" style="margin-left:auto;font:600 11px var(--font-mono);color:#fde047;">已选 6 / 6 车</span>
+    </div>
+    <div id="chaosCustomRows" class="chaos-custom-grid"></div>
+  </div>
+</div>
+
 <script src="vendor/three.min.js"></script>
 <script src="js/01-core.js"></script>
 <script src="js/02-presets.js"></script>
+<script src="js/02b-livery-modes.js"></script>
+<script src="js/02c-vehicle-classes.js"></script>
 <script src="js/03-mechanism.js"></script>
 <script src="js/04-dynamics.js"></script>
 <script src="js/05-scene3d.js"></script>
+<script src="js/05a-viewport2d.js"></script>
 <script src="js/05b-car3d-webgl.js"></script>
+<script src="js/05c-car3d-geom.js"></script>
+<script src="js/05d-car3d-vehicles.js"></script>
 <script src="js/06-ui-panels.js"></script>
+<script src="js/06b-engine-client.js"></script>
+<script src="js/06c-analysis-panels.js"></script>
 <script src="js/14-tire-lab.js"></script>
 <script src="js/07-plots.js"></script>
 <script src="js/08-interact.js"></script>
 <script src="js/09-track.js"></script>
+<script src="js/09b-track-stage.js"></script>
 <script src="js/10-eval.js"></script>
+<script src="js/10a-track-paths.js"></script>
 <script src="js/10b-vehicle-core.js"></script>
 <script src="js/11-stages.js"></script>
+<script src="js/11b-slope-render.js"></script>
+<script src="js/11b-stage-slope.js"></script>
+<script src="js/11c-stage-skidpad.js"></script>
+<script src="js/11d-circuit-scenery.js"></script>
+<script src="js/11e-circuit-render.js"></script>
+<script src="js/11f-stage-circuit.js"></script>
+<script src="js/11g-stage-telemetry.js"></script>
+<script src="js/11h-stage-bootstrap.js"></script>
 <script src="js/12-v4-arrange.js"></script>
-<script src="js/15-mpc.js"></script>
 <script src="js/16-powertrain.js"></script>
+<script src="js/16b-powertrain-ui.js"></script>
+<script src="js/16c-perf-tiers.js"></script>
   <script src="js/17-damper4q.js"></script>
 <script src="js/18-ride-bench.js"></script>
 <script src="js/19-compare.js"></script>
@@ -1198,9 +1460,14 @@
 <script src="js/22-optimizer.js"></script>
 <script src="js/23-long-bench.js"></script>
 <script src="js/24-fsae-arena.js"></script>
+<script src="js/24b-fsae-stage.js"></script>
 <script src="js/26-report-charts.js"></script>
 <script src="js/25-full-report.js"></script>
+<script src="js/25b-report-modal.js"></script>
 <script src="js/27-report-package.js"></script>
 <script src="js/28-ai-loop.js"></script>
+<script src="js/29-chaos-arena.js"></script>
+<script src="js/29b-chaos-stage.js"></script>
+<script src="js/30-sound-engine.js"></script>
 </body>
 </html>

@@ -5,7 +5,7 @@ const vm = require('vm');
 console.log("=== Testing Circuit Stage 3-Pane UI, Telemetry, and Quick Tuning ===");
 
 // Read HTML
-const htmlPath = path.join(__dirname, '..', 'dwb-pro-fullchassis.html');
+const htmlPath = path.join(__dirname, '..', 'dwb-pro-v4.html');
 const html = fs.readFileSync(htmlPath, 'utf8');
 
 // 1. Verify HTML Structure
@@ -143,8 +143,9 @@ ctx.window = Object.assign(ctx.window, ctx);
 // Load all modules in order
 const modules = [
   'js/01-core.js', 'js/02-presets.js', 'js/03-mechanism.js', 'js/04-dynamics.js',
-  'js/05-scene3d.js', 'js/06-ui-panels.js', 'js/07-plots.js', 'js/08-interact.js',
-  'js/09-track.js', 'js/10-eval.js', 'js/10b-vehicle-core.js', 'js/11-stages.js'
+  'js/05-scene3d.js', 'js/05a-viewport2d.js', 'js/06-ui-panels.js', 'js/06b-engine-client.js', 'js/06c-analysis-panels.js',
+  'js/07-plots.js', 'js/08-interact.js', 'js/09-track.js', 'js/09b-track-stage.js',
+  'js/10-eval.js', 'js/10a-track-paths.js', 'js/10b-vehicle-core.js', 'js/11-stages.js', 'js/11d-circuit-scenery.js', 'js/11e-circuit-render.js', 'js/11f-stage-circuit.js'
 ];
 
 for (const m of modules) {
