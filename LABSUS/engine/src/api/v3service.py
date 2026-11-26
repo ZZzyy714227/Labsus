@@ -74,8 +74,13 @@ def to_engine_points(points: dict[str, list[float]]) -> dict[str, np.ndarray]:
 
 def make_bushings(specs: list[BushingSpec],
                   points: dict[str, list[float]]) -> dict[str, Bushing6DOF]:
-    """BushingSpec 列表 → 引擎 Bushing6DOF 集合（member_nodes = 引擎锚点）。"""
+    """BushingSpec 列表 → 引擎 Bushing6DOF 集合（member_nodes = 引擎锚点）。
+
+    Phase 2 单位对齐：kr_unit == "deg" 时将 N·mm/° 精确换算为内部 N·mm/rad（×180/π），
+    消除前端 UI（N·mm/°）与引擎求解器（rad）之间 57.3× 的隐式偏差。
+    """
     out: dict[str, Bushing6DOF] = {}
+    deg_to_rad = 180.0 / math.pi
     for s in specs:
         eng = DWB_TO_ENGINE.get(s.node)
         if eng is None:
@@ -83,11 +88,14 @@ def make_bushings(specs: list[BushingSpec],
                 f"unsupported bushing node {s.node!r}: engine rocker is "
                 f"single-pivot (RCK_AX_A only); supported: {sorted(DWB_TO_ENGINE)}")
         anchor = np.asarray(points[s.node], dtype=float)
+        kr_scale = deg_to_rad if getattr(s, "kr_unit", "rad") == "deg" else 1.0
+        coupled = np.asarray(s.coupled, dtype=float) if getattr(s, "coupled", None) is not None else None
         b = Bushing6DOF(
             name=s.name, anchor=anchor.copy(),
             kT=[Curve("linear", k=k) for k in s.kT],
-            kR=[Curve("linear", k=k) for k in s.kR],
+            kR=[Curve("linear", k=k * kr_scale) for k in s.kR],
             cT=[0.0] * 3, cR=[0.0] * 3, preload=np.asarray(s.preload, dtype=float),
+            coupled=coupled,
         )
         b.member_nodes = [eng]
         b.member_p0 = {eng: anchor.copy()}
@@ -254,12 +262,14 @@ def _new_mech(points: dict[str, list[float]], *, left: bool = False, arch: str =
 
 
 def _solve_point(points, bushings, case: CaseLoad, travel: float, rack: float,
-                 tire_R: float, design: DesignSpec, arch: str = "pushrod"):
+                 tire_R: float, design: DesignSpec, arch: str = "pushrod",
+                 rotational_compliance: bool = False):
     """单点求解：有衬套走 K&C 全链路，无衬套走纯运动学。返回 (metrics, status, warn)。"""
     mech = _new_mech(points, arch=arch)
     if bushings:
         res = solve_compliance_full(mech, bushings=bushings, case=_qsload(case),
-                                    travel=travel, rack=rack, tire_radius=tire_R)
+                                    travel=travel, rack=rack, tire_radius=tire_R,
+                                    rotational_compliance=rotational_compliance)
         status = res.status
         warn = [] if status in ("VALID", "APPROXIMATE") else [f"compliance status={status}"]
         return pose_metrics(mech, tire_R, design, arch=arch), status, warn, res
@@ -301,7 +311,8 @@ def run_bump(req: KandcRequest) -> KandcResponse:
     warnings: list[str] = []
     for tr in xs:
         m, st, warn, _ = _solve_point(points, bushings, req.case, float(tr), 0.0,
-                                      req.tire_radius, req.design, arch=req.arch)
+                                      req.tire_radius, req.design, arch=req.arch,
+                                      rotational_compliance=req.rotational_compliance)
         statuses.add(st)
         warnings.extend(warn)
         for k, v in m.items():
@@ -323,7 +334,8 @@ def run_bump(req: KandcRequest) -> KandcResponse:
     delta = None
     if bushings:
         _, _, _, res = _solve_point(points, bushings, req.case, 0.0, 0.0,
-                                    req.tire_radius, req.design, arch=req.arch)
+                                    req.tire_radius, req.design, arch=req.arch,
+                                    rotational_compliance=req.rotational_compliance)
         if res is not None and res.delta:
             delta = {k: [round(float(v), 6) for v in d] for k, d in res.delta.items()}
     return KandcResponse(
@@ -347,9 +359,11 @@ def run_roll(req: KandcRequest) -> KandcResponse:
     for t in xs:
         roll_deg = math.degrees(math.atan2(2.0 * t, req.track_width))
         ml, sl, wl, _ = _solve_point(points_l, bush_l, req.case, float(-t), 0.0,
-                                     req.tire_radius, req.design, arch=req.arch)
+                                     req.tire_radius, req.design, arch=req.arch,
+                                     rotational_compliance=req.rotational_compliance)
         mr, sr, wr, _ = _solve_point(points_r, bush_r, req.case, float(t), 0.0,
-                                     req.tire_radius, req.design, arch=req.arch)
+                                     req.tire_radius, req.design, arch=req.arch,
+                                     rotational_compliance=req.rotational_compliance)
         statuses.update((sl, sr))
         warnings.extend(wl + wr)
         curves["travel"].append(round(float(t), 4))
@@ -382,7 +396,8 @@ def run_steer(req: KandcRequest) -> KandcResponse:
     warnings: list[str] = []
     for rk in xs:
         m, st, warn, _ = _solve_point(points, bushings, req.case, 0.0, float(rk),
-                                      req.tire_radius, req.design, arch=req.arch)
+                                      req.tire_radius, req.design, arch=req.arch,
+                                      rotational_compliance=req.rotational_compliance)
         statuses.add(st)
         warnings.extend(warn)
         for k in ("cam", "toe", "cast", "kpi", "scrub", "trail"):
@@ -420,7 +435,8 @@ def run_compliance(req: KandcRequest) -> KandcResponse:
         else:
             case.mz = float(f)
         m, st, warn, res = _solve_point(points, bushings, case, 0.0, 0.0,
-                                        req.tire_radius, req.design, arch=req.arch)
+                                        req.tire_radius, req.design, arch=req.arch,
+                                        rotational_compliance=req.rotational_compliance)
         statuses.add(st)
         warnings.extend(warn)
         for k in ("cam", "toe", "cast", "kpi", "scrub", "trail", "damper"):

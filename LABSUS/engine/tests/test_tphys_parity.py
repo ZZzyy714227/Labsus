@@ -25,7 +25,7 @@ from src.api.v3models import TrackSimRequest
 from src.solver.transient import run_track_sim
 
 _LABSUS = Path(__file__).resolve().parents[2]
-_HTML = _LABSUS / "web" / "dwb-pro-allinone.html"
+_HTML = _LABSUS / "web" / "dwb-pro-v4.html"
 _MJS = _LABSUS / "web" / "test" / "tphys_parity.cjs"   # G10 迁入 web/test/
 
 _FRONT = {
@@ -187,25 +187,19 @@ def _assert_parity(case, py, js):
 
 
 def test_tphys_parity_skidpad():
-    """定圆 R=30 稳态：allinone 路径/极速/峰值侧向一致。"""
+    """定圆 R=30 稳态：v4 活模块路径/极速/峰值侧向一致。"""
     py, js = _parity("skidpad", _skidpad())
     _assert_parity("skidpad", py, js)
 
 
 def test_tphys_parity_straight_line():
-    """直线 60m：allinone 加速与速度控制一致。"""
+    """直线 60m：v4 活模块加速与速度控制一致。"""
     py, js = _parity("straight", _straight(), sim_time=12.0)
     _assert_parity("straight", py, js)
 
 
-def test_tphys_parity_fullchassis_skidpad():
-    """定圆 R=30 稳态：fullchassis 内置 TPHYS 与 Python 引擎对拍。"""
-    py, js = _parity("fc_skidpad", _skidpad(), html_file="dwb-pro-fullchassis.html")
-    _assert_parity("fc_skidpad", py, js)
-
-
 def test_tphys_parity_fsae_autocross():
-    """FSAE Autocross 800m 综合赛道：allinone 与 Python 引擎对拍。"""
+    """FSAE Autocross 800m 综合赛道：v4 活模块与 Python 引擎对拍。"""
     py, js = _parity("autocross", _autocross(), sim_time=60.0, start_speed=10.0)
     _assert_parity("autocross", py, js)
 

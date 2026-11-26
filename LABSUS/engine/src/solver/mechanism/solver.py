@@ -153,18 +153,25 @@ def solve_rocker(m: Mechanism) -> tuple[bool, float | None, float | None]:
     def err(t: float) -> float:
         return float(np.linalg.norm(rotate_around_axis(ch5_0, pivot, axis, t) - up4)) - l_pr
 
-    e0 = err(0.0)
+    t_ref = getattr(m, "_last_rocker_theta", None)
+    if t_ref is None or not math.isfinite(float(t_ref)):
+        t_ref = 0.0
+    else:
+        t_ref = float(t_ref)
+    e0 = err(t_ref)
     bracket: tuple[float, float] | None = None
-    pos_prev, neg_prev = 0.0, 0.0
+    pos_prev, neg_prev = t_ref, t_ref
     for step in (0.05, 0.15, 0.35, 0.7, 1.2, 2.0, 3.1):
-        if e0 * err(step) <= 0.0:
-            bracket = (pos_prev, step)
+        t_pos = t_ref + step
+        if e0 * err(t_pos) <= 0.0:
+            bracket = (pos_prev, t_pos)
             break
-        pos_prev = step
-        if e0 * err(-step) <= 0.0:
-            bracket = (-step, neg_prev)
+        pos_prev = t_pos
+        t_neg = t_ref - step
+        if e0 * err(t_neg) <= 0.0:
+            bracket = (t_neg, neg_prev)
             break
-        neg_prev = -step
+        neg_prev = t_neg
     if bracket is None:
         return False, None, None
     lo, hi = bracket
@@ -178,6 +185,7 @@ def solve_rocker(m: Mechanism) -> tuple[bool, float | None, float | None]:
             lo = mid
             flo = fm
     theta = 0.5 * (lo + hi)
+    m._last_rocker_theta = theta
     m.node("CH5").pos = rotate_around_axis(ch5_0, pivot, axis, theta)
     dmp = rotate_around_axis(dmp_0, pivot, axis, theta)
     m.node("RK_DAMPER").pos = dmp

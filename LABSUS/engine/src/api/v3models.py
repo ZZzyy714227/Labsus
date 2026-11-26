@@ -10,6 +10,7 @@ STRUT_OUT / RCK_AX_A / RCK_AX_B / STRUT_IN / RCK_DMP / DMP_BODY），
 from __future__ import annotations
 
 import math
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -40,12 +41,18 @@ BUSHING_NODES = frozenset(DWB_KEYS - {"RCK_AX_B"})
 
 
 class BushingSpec(BaseModel):
-    """衬套定义（S2）：挂在某个前端命名节点上的 6DOF 线性衬套。"""
+    """衬套定义（S2 + Phase 2 6-DOF 完善）：挂在某个前端命名节点上的 6DOF 衬套。
+
+    kR 单位由 `kr_unit` 显式声明（缺省 `"rad"` 为 N·mm/rad，向后兼容；
+    前端标定台架输入为 N·mm/° 时传 `"deg"`，由服务层精确换算 ×180/π）。
+    """
     name: str
     node: str                                # 前端 DWB 命名节点（如 "LCA_F"）
     kT: list[float] = Field(default_factory=lambda: [500.0] * 3)
     kR: list[float] = Field(default_factory=lambda: [8e4] * 3)
+    kr_unit: Literal["rad", "deg"] = "rad"
     preload: list[float] = Field(default_factory=lambda: [0.0] * 6)
+    coupled: list[list[float]] | None = None
 
     @model_validator(mode="after")
     def _check(self):
@@ -55,6 +62,13 @@ class BushingSpec(BaseModel):
                              f"supported: {sorted(BUSHING_NODES)})")
         if len(self.kT) != 3 or len(self.kR) != 3 or len(self.preload) != 6:
             raise ValueError("kT/kR must be length 3, preload length 6")
+        if not all(math.isfinite(float(v)) for v in (*self.kT, *self.kR, *self.preload)):
+            raise ValueError("kT/kR/preload must be finite")
+        if self.coupled is not None:
+            if len(self.coupled) != 6 or any(len(row) != 6 for row in self.coupled):
+                raise ValueError("coupled must be 6x6 matrix")
+            if not all(math.isfinite(float(v)) for row in self.coupled for v in row):
+                raise ValueError("coupled matrix values must be finite")
         return self
 
 
@@ -127,6 +141,7 @@ class KandcRequest(BaseModel):
     case: CaseLoad = Field(default_factory=CaseLoad)
     design: DesignSpec = Field(default_factory=DesignSpec)
     compliance_axis: str = "fy"                    # compliance 工况扫掠力轴：fx|fy|mz
+    rotational_compliance: bool = False            # Phase 2: True 时向 6-DOF 衬套注入接地点等效外力矩
     # P1-2：轮胎半径与轮距是接地点/侧倾刚度的**除数量纲**，<=0 会让结果静默失真
     # （接地点偏移反向、roll 工况轮距参与分母）。要求有限且严格为正。
     tire_radius: float = Field(default=325.0, gt=0)   # 接地点计算
@@ -213,6 +228,16 @@ class ArbSpec(BaseModel):
     wall: float = 0.0            # 空心管壁厚 mm（0 = 实心）
 
 
+class ThirdElementSpec(BaseModel):
+    """强约束中央第 3 垂向/抗俯仰元件（仅适用于摇臂推/拉杆双叉臂）。"""
+    enabled: bool = False
+    k_heave_n_mm: float = Field(default=120.0, ge=0.0)
+    c_bump_ns_mm: float = Field(default=6.0, ge=0.0)
+    c_reb_ns_mm: float = Field(default=8.0, ge=0.0)
+    mr: float = Field(default=0.85, gt=0.0, le=3.0)
+    gap_mm: float = Field(default=0.0, ge=0.0)
+
+
 class KwCurve(BaseModel):
     """轮端刚度-行程特性（quasi 侧倾耦合迭代用）。
 
@@ -260,6 +285,16 @@ class AxleSpec(BaseModel):
     tire_rim_w: float | None = None         # G29 轮胎工坊：轮毂宽度 mm（可选，缺省不参与计算）
     tire_et: float | None = None            # G29 轮胎工坊：偏距 mm（可选）
     arb: ArbSpec = Field(default_factory=ArbSpec)
+    third_element: ThirdElementSpec | None = None
+
+    @model_validator(mode="after")
+    def _check_third_element(self):
+        if self.third_element is not None and self.third_element.enabled and self.arch == "direct":
+            raise ValueError(
+                "third_element (central 3rd heave) is only supported on "
+                "pushrod/pullrod rocker architectures, not 'direct'"
+            )
+        return self
 
     def tire_width_scale(self, other: "AxleSpec | None") -> float:
         """M5（2026-09-20）：按胎宽配平侧偏刚度因子的轴系数 k = W_axle / mean(W_f, W_r)。
@@ -317,6 +352,8 @@ class ChassisRequest(BaseModel):
     sweep: SweepSpec = Field(default_factory=lambda: SweepSpec(min=-50, max=50, n=21))
     # 轮胎 MF 参数：稳态不足转向梯度（US Gradient）用（前向引用，文件末尾 rebuild）
     tire: "TireParams" = Field(default_factory=lambda: TireParams())
+    front_tire: "TireParams | None" = None
+    rear_tire: "TireParams | None" = None
 
     @model_validator(mode="after")
     def _check(self):
@@ -361,6 +398,9 @@ class ChassisLoads(BaseModel):
     # 模态审计（2026-11-20 接线 src/components/suspension_audit.py）：
     # warp 模态刚度 = 单轮受扰时车身抵抗（ARB 无贡献）；耦合比 = 非对角/对角最大值，
     # 量化"加 ARB 让单轮工况变硬"的程度。无因次，便于跨布置比较。
+    heave_rate_n_m: float = 0.0
+    roll_rate_modal_n_m: float = 0.0
+    pitch_rate_n_m: float = 0.0
     warp_rate_n_m: float = 0.0
     mode_coupling_ratio: float = 0.0
 
@@ -614,11 +654,11 @@ class BatterySpec(BaseModel):
 class PowertrainSpec(PowertrainParams):
     """G31 详细动力链规格（可选）。
 
-    继承 PowertrainParams（T_max/P_kw/drive_split_f/brake_split_f）保持向后兼容；
-    新增 architecture/drive/ice/motor/gearbox/battery 描述真实动力链。transient
-    仅在 `ice is not None` 时用 map×传动比推导等效轮上扭矩覆盖 T_max（见 run_track_sim）。
-    G31-P10-4：diff/centerDiff/slipRefRadS 等 JS 差速器字段 Python 不消费，
-    extra=ignore 吸收（payload 同键共存不 422）。
+    继承 PowertrainParams（T_max/P_kw/drive_split_f/brake_split_f/front_diff/rear_diff）保持向后兼容；
+    新增 architecture/drive/ice/motor/gearbox/battery 与可选 diffF/diffR 描述真实动力链。
+    transient 仅在 `ice is not None` 时用 map×传动比推导等效轮上扭矩覆盖 T_max（见 run_track_sim）。
+    Phase 4.1：若携带 `diffF`/`diffR`（前端 16-powertrain.js 命名），`run_track_sim` 自动映射至
+    `front_diff`/`rear_diff`；其余前端专有字段（centerDiff 等）仍由 extra=ignore 吸收。
     """
     model_config = ConfigDict(extra="ignore")
     architecture: str = "ice"       # ice | ev | hybrid
@@ -629,6 +669,8 @@ class PowertrainSpec(PowertrainParams):
     motorR: MotorSpec | None = None
     gearbox: GearboxSpec | None = None
     battery: BatterySpec | None = None
+    diffF: DifferentialSpec | None = None
+    diffR: DifferentialSpec | None = None
 
 
 class AeroParams(BaseModel):
@@ -656,6 +698,14 @@ class AeroParams(BaseModel):
     drs_cd_scale: float = 0.72     # 开翼总阻力缩放（−28%）
     drs_cl_scale: float = 0.90     # 开翼后轴 cl 缩放（−10%）
     drs_curve_radius_m: float = 300.0   # 直道判定：局部曲率半径下限 m
+    # ── Phase 1.3 · 赛车 Aero Map（俯仰 / Rake / Stall / 压心迁移）──
+    # 缺省全 0.0 = 向后兼容旧请求（逐位不变）
+    ge_stall_mm: float = 0.0             # >0 时在 [0, stall] mm 内 smoothstep 失速衰减
+    aero_rake0_mm: float = 0.0           # 设计名义静俯仰差 (h_r - h_f)_0 mm
+    aero_rake_cl_per_10mm: float = 0.0   # 每 +10 mm 后高前低 Rake 引起总 Cl 增量比例
+    aero_cop_rake_per_10mm: float = 0.0  # 每 +10 mm Rake 引起气动压心 CoP 前移量 Δbias_f
+    aero_cop_heave_per_10mm: float = 0.0 # 每 -10 mm 平均车高（下沉）引起 CoP 前移量 Δbias_f
+    aero_cd_cl_gain: float = 0.0         # 诱导阻力耦合系数：Cd *= 1 + gain * max(0, cl_ratio - 1)
 
 
 class TrackSimRequest(BaseModel):
@@ -671,6 +721,8 @@ class TrackSimRequest(BaseModel):
     sim_time: float = Field(30.0, gt=0.0, le=300.0)
     kc_luts: dict[str, dict[str, list[float]]] = Field(default_factory=dict)
     tire: TireParams = Field(default_factory=TireParams)
+    front_tire: TireParams | None = None
+    rear_tire: TireParams | None = None
     # M19：轮自由度开关（**默认关**）。开启后纵向力受 μFz 限制（历史用 0.75μFz 余量）、
     # 并输出准稳态滑移率 kappa_qs 与轮速 omega_qs（供差速器 Δω 使用）。
     # 关闭时状态仍为平面 6 状态、数值逐位不变。
@@ -761,6 +813,84 @@ class TireFitResponse(BaseModel):
     n_points: int = 0
     n_loads: int = 0
     note: str = ""
+
+
+class OptimizeTargets(BaseModel):
+    """多目标寻优工程目标（kinematic + optional chassis balance）。"""
+    bump_steer_deg_25: float = 0.0
+    rc_h_mm: float | None = None
+    camber_gain_deg_25: float | None = None
+    anti_pct: float | None = None
+    rc_migration_mm: float = 0.0
+    tlltd_pct: float | None = None
+    roll_grad_deg_per_g: float | None = None
+    jacking_heave_mm: float | None = None
+    brake_balance_target: float | None = Field(default=None, ge=0.35, le=0.90)
+
+
+class OptimizeRequest(BaseModel):
+    """后端多目标约束优化请求（硬点 + 弹簧/ARB/第3元件/brk_f 联动，输出帕累托前沿）。"""
+    axis: Literal["front", "rear"] = "front"
+    points: dict[str, list[float]] | None = None
+    arch: str = "pushrod"
+    tire_radius: float = Field(default=325.0, gt=0)
+    design: DesignSpec = Field(default_factory=DesignSpec)
+    vehicle: VehicleSpec | None = None
+    brk_f: float | None = Field(default=None, ge=0.35, le=0.90)
+    variables: list[str] = Field(
+        default_factory=lambda: ["RACK_Z", "TRO_Z", "LCA_F_Z", "LCA_R_Z", "UCA_F_Z", "UCA_R_Z"]
+    )
+    bounds: dict[str, tuple[float, float]] | None = None
+    bound_mm: float = Field(default=15.0, gt=0.0, le=50.0)
+    sweep_lim_mm: tuple[float, float] = (-25.0, 25.0)
+    targets: OptimizeTargets = Field(default_factory=OptimizeTargets)
+    weights: dict[str, float] = Field(default_factory=dict)
+    max_evals: int = Field(default=140, ge=20, le=800)
+    n_pareto: int = Field(default=5, ge=1, le=9)
+
+    @model_validator(mode="after")
+    def _check(self):
+        if self.points is not None:
+            bad = set(self.points) - DWB_KEYS
+            if bad:
+                raise ValueError(f"unknown hardpoint keys: {sorted(bad)}")
+            missing = DWB_KEYS - set(self.points)
+            if missing:
+                raise ValueError(f"missing hardpoint keys: {sorted(missing)}")
+            _check_points_values(self.points)
+        lo, hi = self.sweep_lim_mm
+        if not (math.isfinite(lo) and math.isfinite(hi)) or lo >= hi:
+            raise ValueError("sweep_lim_mm must be finite (lo < hi)")
+        if not self.variables:
+            raise ValueError("variables must contain at least one optimization DOF")
+        return self
+
+
+class OptimizeCandidate(BaseModel):
+    """帕累托前沿单个非支配候选解。"""
+    label: str
+    weight_kin: float
+    variables: dict[str, float] = Field(default_factory=dict)
+    deltas: dict[str, float] = Field(default_factory=dict)
+    metrics: dict[str, float] = Field(default_factory=dict)
+    cost_kin: float = 0.0
+    cost_secondary: float = 0.0
+    total_cost: float = 0.0
+
+
+class OptimizeResponse(BaseModel):
+    """后端多目标优化响应（推荐最优解 + 帕累托权衡解集）。"""
+    status: str
+    axis: str
+    ms: float = 0.0
+    evals: int = 0
+    before_metrics: dict[str, float] = Field(default_factory=dict)
+    after_metrics: dict[str, float] = Field(default_factory=dict)
+    best_points: dict[str, list[float]] = Field(default_factory=dict)
+    best_chassis: dict[str, float] = Field(default_factory=dict)
+    deltas: dict[str, float] = Field(default_factory=dict)
+    pareto: list[OptimizeCandidate] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
 
 
 # ChassisRequest.tire 前向引用解析（TireParams 定义在本文件后部）

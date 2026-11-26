@@ -127,3 +127,24 @@ def corner_to_anchor_loads(
         out[key] = out.get(key, np.zeros(3)) - lk.mag * lk.unit()
     return CornerLoadsResult(anchor_loads=out, residual=float(resid),
                              moment_residual=float(np.linalg.norm(m_hub)))
+
+
+def distribute_hub_moments(
+    m_hub: np.ndarray,
+    weights: dict[str, np.ndarray],
+) -> dict[str, np.ndarray]:
+    """按各衬套三轴旋转刚度权重，将轮心等效外力矩 [mx, my, mz] 静力分配到活跃衬套（Σ m_i = m_hub）。"""
+    m = np.asarray(m_hub, float)
+    names = list(weights.keys())
+    if not names:
+        return {}
+    w_arr = np.stack([np.maximum(0.0, np.asarray(weights[n], float)[:3]) for n in names], axis=0)
+    w_sum = w_arr.sum(axis=0)
+    out: dict[str, np.ndarray] = {}
+    for k, n in enumerate(names):
+        share = np.array([
+            (w_arr[k, j] / w_sum[j]) if w_sum[j] > 1e-9 else (1.0 / len(names))
+            for j in range(3)
+        ], float)
+        out[n] = m * share
+    return out

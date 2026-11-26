@@ -164,14 +164,17 @@ def solve_compliance(
             ms=(time.perf_counter() - t0) * 1000.0,
         )
 
-    # 载荷映射：per-bushing loads 优先，否则广播 load
+    # 载荷映射：per-bushing loads 优先，否则广播 load（支持 3 向力或完整 6-DOF [fx,fy,fz,mx,my,mz]）
     load_broadcast = np.asarray(load, float)
     bush_ext: dict[str, np.ndarray] = {}
     for n in names:
-        if loads is not None and n in loads:
-            bush_ext[n] = np.asarray(loads[n], float)[:3].copy()
-        else:
-            bush_ext[n] = load_broadcast[:3].copy()
+        raw = loads[n] if (loads is not None and n in loads) else load_broadcast
+        vec = np.asarray(raw, float).ravel()
+        ext6 = np.zeros(6, float)
+        k_copy = min(6, vec.size)
+        if k_copy > 0:
+            ext6[:k_copy] = vec[:k_copy]
+        bush_ext[n] = ext6
 
     def _unpack(x: np.ndarray) -> dict[str, np.ndarray]:
         return {n: x[6 * k: 6 * k + 6] for k, n in enumerate(names)}
@@ -190,14 +193,10 @@ def solve_compliance(
         rep = solve_pose(mech, travel, rack, max_nfev=KIN_MAX_NFEV, tol=KIN_TOL)
         _kin_last = rep.residual
 
-        # 2) 外层：力平衡残差
-        # S1: 外载仅作用于平移 DOF（3分量）；旋转 DOF 无外部力矩（M5 注释），
-        # 因为 K&C 测试中衬套仅传递平移力，旋转约束由机构铰链承担。
+        # 2) 外层：完整 6-DOF 力/力矩平衡残差 r = f_ext - bush_force(δ)
         r = np.zeros(6 * nd)
         for k, n in enumerate(names):
-            f_ext = np.zeros(6)
-            f_ext[:3] = bush_ext[n]   # S1: 仅平移外载；旋转 DOF 无外部力矩
-            r[6 * k: 6 * k + 6] = f_ext - bush_force(bushings[n], d[n])
+            r[6 * k: 6 * k + 6] = bush_ext[n] - bush_force(bushings[n], d[n])
         return r
 
     # F-65（2026-08-30）：解析雅可比接线 —— bush_force_jac 此前完整实现却
@@ -298,6 +297,7 @@ def solve_compliance_full(
     mk_links=None,
     cp_rel=None,
     tire_radius: float | None = None,
+    rotational_compliance: bool = False,
 ) -> ComplianceSolverResult:
     """K&C 全链路：接地点外载 →（二力杆静力）→ 锚点合力 → solve_compliance。
 
@@ -314,7 +314,12 @@ def solve_compliance_full(
     - 外力矩折算到轮心后的残余 moment_residual 非零 → APPROXIMATE（球铰
       模型无法平衡力矩），并在返回值上携带说明（warnings 合并入 status）。
     """
-    from src.solver.forces import LinkForce, _chassis_end, corner_to_anchor_loads
+    from src.solver.forces import (
+        LinkForce,
+        _chassis_end,
+        corner_to_anchor_loads,
+        distribute_hub_moments,
+    )
 
     # 1) 运动学求解（确认机构可达当前姿态）
     rep = solve_pose(mech, travel, rack)
@@ -362,21 +367,46 @@ def solve_compliance_full(
         nm = _node_name(end)
         per_node[nm] = per_node.get(nm, np.zeros(3)) + corner.anchor_loads.get(lk.id, np.zeros(3))
 
-    # 6) 衬套载荷映射：{衬套名: 对应成员节点合力}
+    # 6) 衬套载荷映射：{衬套名: 对应成员节点合力 (+ 可选 6-DOF 等效外力矩)}
+    f_cp = np.array([case.fx, case.fy, case.fz], float)
+    m_cp = np.array([case.mx, case.my, case.mz], float)
+    m_hub = m_cp + np.cross(cp_rel, f_cp)
+    moment_shares: dict[str, np.ndarray] = {}
+    if rotational_compliance and bushings:
+        weights = {
+            nm: np.array([float(b._fR[j][1](0.0)) for j in range(3)], float)
+            for nm, b in bushings.items()
+        }
+        moment_shares = distribute_hub_moments(m_hub, weights)
+
     loads: dict[str, np.ndarray] = {}
     for name, b in bushings.items():
         node = next(iter(b.member_nodes))
-        loads[name] = per_node.get(node, np.zeros(3))
+        f3 = per_node.get(node, np.zeros(3))
+        if rotational_compliance:
+            m3 = moment_shares.get(name, np.zeros(3))
+            loads[name] = np.concatenate([f3, m3])
+        else:
+            loads[name] = f3
 
     # 7) 调用 T4 求解器
     res = solve_compliance(mech, bushings=bushings, loads=loads,
-                           load=np.zeros(3), travel=travel, rack=rack)
+                           load=np.zeros(6 if rotational_compliance else 3),
+                           travel=travel, rack=rack)
 
     # F-64（2026-08-30）：状态机兑现 docstring 承诺——超静定最小范数残差与
     # 力矩折算残余无法由二力杆/球铰模型精确闭合，条件满足时降级 APPROXIMATE。
+    # Phase 2：开启 rotational_compliance 时若 6-DOF 衬套已实际平衡全部 m_hub，不再因纯球铰残差误降级。
     if res.status in ("VALID", "APPROXIMATE"):
         if corner.residual > 1e-6:
             res.status = "APPROXIMATE"
-        if corner.moment_residual > 1e-6:
+        if rotational_compliance and bushings:
+            m_carried = sum(
+                (np.asarray(bl[3:6], float) for bl in res.bush_loads.values()),
+                np.zeros(3),
+            )
+            if float(np.linalg.norm(m_hub - m_carried)) > 1e-2:
+                res.status = "APPROXIMATE"
+        elif corner.moment_residual > 1e-6:
             res.status = "APPROXIMATE"
     return res

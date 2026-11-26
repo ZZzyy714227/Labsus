@@ -71,15 +71,19 @@ def _lut(lut: dict, travel_mm: float, key: str, default: float) -> float:
 
 
 def _ge_factor(h_m: float, gain: float, href_m: float, hmin_m: float,
-               floor_v: float) -> float:
-    """cl(h) 地面效应增强因子（P2a，与前端 qs.ge* 同构）：
+               floor_v: float, stall_m: float = 0.0) -> float:
+    """cl(h) 地面效应增强因子（P2a + Phase 1.3 失速 smoothstep，与前端 qs.ge* 同构）：
 
     ge(h) = clamp(1 + gain·(href/max(h, hmin) − 1), floor, 1 + gain·(href/hmin − 1))
-    h 越低（贴地）增强越强、直到 hmin 饱和；h > href 时衰减但不下 floor。
+    若 stall_m > 0 且 h_m < stall_m：按 smoothstep(clamp(h_m/stall_m, 0, 1)) 衰减（底盘贴地吸死/失速）。
     """
     h = max(h_m, hmin_m)
     ge_max = 1.0 + gain * (href_m / hmin_m - 1.0)
-    return max(floor_v, min(ge_max, 1.0 + gain * (href_m / h - 1.0)))
+    g = max(floor_v, min(ge_max, 1.0 + gain * (href_m / h - 1.0)))
+    if stall_m > 0.0 and h_m < stall_m:
+        t = max(0.0, min(1.0, h_m / stall_m))
+        g *= t * t * (3.0 - 2.0 * t)
+    return g
 
 
 def _curvature_radius(xy: np.ndarray) -> np.ndarray:
@@ -109,30 +113,36 @@ class VehiclePlanar:
     """平面 3-DOF 整车（升级版）：MF+复合滑移+松弛+外倾项+动力/气动条目。"""
 
     def __init__(self, vehicle: VehicleSpec, tire: TireParams,
-                 kc_luts: dict, iz: float, powertrain, aero):
+                 kc_luts: dict, iz: float, powertrain, aero,
+                 front_tire: TireParams | None = None,
+                 rear_tire: TireParams | None = None):
         self.v = vehicle
         self.tire = tire
+        _tf = front_tire or tire
+        _tr = rear_tire or tire
         # ── 按胎宽配平的轴侧偏刚度（M5，2026-09-20）────────────────────────
-        # k_axle = W_axle / mean(W_f, W_r)，只放大 MF 的刚度因子 By，不动峰值
-        # （μ·Fz 与胎宽基本无关）。与 chassis.quasi_loads 的 Cα 配平同源，
-        # 保证"准静态说不足转向 / 瞬态也真不足转向"两内核口径一致。
-        # 任一轴缺 tire_width ⇒ k≡1，旧行为逐位不变（tphys_parity 锚安全）。
         _kf = vehicle.front.tire_width_scale(vehicle.rear)
         _kr = vehicle.rear.tire_width_scale(vehicle.front)
         self.tires = {}
+        self.mu_w = {}
+        self.cg_w = {}
+        self.ls_w = {}
+        self.kappa_peak_w = {}
         for _w in _WHEELS:
-            _tp = tire.model_dump()
+            _t_src = _tf if _w in ("FR", "FL") else _tr
+            _tp = _t_src.model_dump()
             _sc = _kf if _w in ("FR", "FL") else _kr
             if abs(_sc - 1.0) > 1e-12:
                 _tp["By"] = float(_tp["By"]) * _sc
             self.tires[_w] = MagicFormulaSub(load_tir_params(_tp))
+            self.mu_w[_w] = _t_src.Fy0 / _t_src.FzNom
+            self.cg_w[_w] = float(getattr(_t_src, "Cg", 6.0))
+            self.ls_w[_w] = float(getattr(_t_src, "Ls", 0.35))
+            self.kappa_peak_w[_w] = float(getattr(_t_src, "kappa_peak", 0.12))
         self.kW_F, self.kW_R = _kf, _kr
         self.mu = tire.Fy0 / tire.FzNom
-        self.Cg = float(getattr(tire, "Cg", 6.0))        # 外倾推力系数 1/rad（缺省 6.0
-                                                          #   ⇒ 21 kN/rad @ FzNom=3500，真实量级）
-                                                          # G24-S3：回退值随缺省同步 0.5→6.0，防 tire
-                                                          # 缺属性时静默降级成旧占位量级
-        self.Ls = float(getattr(tire, "Ls", 0.35))       # 松弛长度 m
+        self.Cg = float(getattr(tire, "Cg", 6.0))
+        self.Ls = float(getattr(tire, "Ls", 0.35))
         self.lut_f = kc_luts.get("front", {})
         self.lut_r = kc_luts.get("rear", {})
         self.iz = iz
@@ -195,24 +205,48 @@ class VehiclePlanar:
         self.ge_href = float(ap.get("ge_href_mm", 100.0)) / 1000.0
         self.ge_hmin = float(ap.get("ge_hmin_mm", 30.0)) / 1000.0
         self.ge_floor = float(ap.get("ge_floor", 0.80))
+        self.ge_stall = float(ap.get("ge_stall_mm", 0.0)) / 1000.0
+        self.aero_rake0_mm = float(ap.get("aero_rake0_mm", 0.0))
+        self.aero_rake_cl_per_10mm = float(ap.get("aero_rake_cl_per_10mm", 0.0))
+        self.aero_cop_rake_per_10mm = float(ap.get("aero_cop_rake_per_10mm", 0.0))
+        self.aero_cop_heave_per_10mm = float(ap.get("aero_cop_heave_per_10mm", 0.0))
+        self.aero_cd_cl_gain = float(ap.get("aero_cd_cl_gain", 0.0))
         self.drs_cd_scale = float(ap.get("drs_cd_scale", 0.72))
         self.drs_cl_scale = float(ap.get("drs_cl_scale", 0.90))
         self._ge_f = 1.0                  # 最近步 ge 快照（trace 输出用，同 roll_ss 先例）
         self._ge_r = 1.0
+        _kf0 = float(ap.get("k_down_f", 0.55))
+        _kr0 = float(ap.get("k_down_r", 0.45))
+        self._cop_bias_f = _kf0 / max(1e-9, _kf0 + _kr0)
+        self._rake_mm = 0.0
         self._aero_down_n = 0.0           # 末步总下压快照（含 ge/DRS）
 
-    # ── 气动（★ + P2a cl(h)/DRS）────────────────────────────
+    # ── 气动（★ + P2a cl(h)/DRS + Phase 1.3 Aero Map）─────────
     def _ride_h(self) -> tuple[float, float]:
         """本步车底净高估计 (h_f, h_r) m：名义 ge_h0 ± 姿态俯仰（抬头 → 前增后减，
         与前端 0.11 + Z ± a/b·θ 同号；平面模型无 heave 状态，静态项即基准）。"""
         p = math.radians(self.pitch_deg)
         return self.ge_h0 + self.a * math.tan(p), self.ge_h0 - self.b * math.tan(p)
 
+    def _aero_cl_ratio(self, h_f: float, h_r: float) -> tuple[float, float, float, float]:
+        """计算 (gf, gr, g_rake, rake_mm) 无副作用辅助（供 aero_forces / drag_force 共用）。"""
+        if self.ge_gain > 0.0 or self.ge_stall > 0.0:
+            gf = _ge_factor(h_f, self.ge_gain, self.ge_href, self.ge_hmin, self.ge_floor, self.ge_stall)
+            gr = _ge_factor(h_r, self.ge_gain, self.ge_href, self.ge_hmin, self.ge_floor, self.ge_stall)
+        else:
+            gf = gr = 1.0
+        rake_mm = (h_r - h_f) * 1000.0 - self.aero_rake0_mm
+        if self.aero_rake_cl_per_10mm != 0.0:
+            g_rake = max(0.5, 1.0 + self.aero_rake_cl_per_10mm * (rake_mm / 10.0))
+        else:
+            g_rake = 1.0
+        return gf, gr, g_rake, rake_mm
+
     def aero_forces(self, vx: float, h_f: float | None = None,
                     h_r: float | None = None, drs: bool = False) -> tuple[float, float, float]:
         """返回 (F_down_f, F_down_r, F_drag) N（SI；k 单位 N/(m/s)²）。
 
-        h_f/h_r 车底净高 m（缺省名义 ge_h0）：ge_gain>0 时 cl 随 h 增强；
+        h_f/h_r 车底净高 m（缺省名义 ge_h0）：ge_gain>0 / ge_stall>0 / rake_cl / cop 迁移生效；
         drs=True 时总阻力 ×drs_cd_scale、后轴 cl ×drs_cl_scale（尾翼襟翼）。
         """
         v2 = vx * vx
@@ -221,24 +255,45 @@ class VehiclePlanar:
         kd = float(self.aero_p.get("k_drag", 0.35))
         h_f = self.ge_h0 if h_f is None else h_f
         h_r = self.ge_h0 if h_r is None else h_r
-        if self.ge_gain > 0.0:
-            gf = _ge_factor(h_f, self.ge_gain, self.ge_href, self.ge_hmin, self.ge_floor)
-            gr = _ge_factor(h_r, self.ge_gain, self.ge_href, self.ge_hmin, self.ge_floor)
-        else:
-            gf = gr = 1.0
+        gf, gr, g_rake, rake_mm = self._aero_cl_ratio(h_f, h_r)
         self._ge_f, self._ge_r = gf, gr        # 快照（RK2 两次评估覆盖 → 终值 = k2）
+        self._rake_mm = rake_mm
         cd = self.drs_cd_scale if drs else 1.0
         clr = self.drs_cl_scale if drs else 1.0
-        return kf * v2 * gf, kr * v2 * gr * clr, kd * v2 * cd
+        df_f = kf * v2 * gf * g_rake
+        df_r = kr * v2 * gr * g_rake * clr
+        df_tot = df_f + df_r
+        mean_drop_mm = (self.ge_href - 0.5 * (h_f + h_r)) * 1000.0
+        delta_cop = (self.aero_cop_rake_per_10mm * (rake_mm / 10.0)
+                     + self.aero_cop_heave_per_10mm * (mean_drop_mm / 10.0))
+        if abs(delta_cop) > 1e-12 and df_tot > 1e-9:
+            bias_eff = max(0.10, min(0.90, df_f / df_tot + delta_cop))
+            df_f = df_tot * bias_eff
+            df_r = df_tot - df_f
+        else:
+            bias_eff = df_f / df_tot if df_tot > 1e-9 else (kf / max(1e-9, kf + kr))
+        self._cop_bias_f = bias_eff
+        cd_ind = 1.0
+        if self.aero_cd_cl_gain != 0.0 and (kf + kr) > 1e-9:
+            cl_ratio = (kf * gf * g_rake + kr * gr * g_rake) / (kf + kr)
+            cd_ind = 1.0 + self.aero_cd_cl_gain * max(0.0, cl_ratio - 1.0)
+        return df_f, df_r, kd * v2 * cd * cd_ind
 
     def drag_force(self, vx: float, drs: bool = False) -> float:
-        """纵向气动阻力 N（CdA 与 h 无关，独立求值；不触碰 ge 快照——
-        drag 的 aero_forces 调用若以名义高覆盖快照，trace 的 ge_f/ge_r
-        会恒为 1（P2a-4 调试实证），下压快照唯一来源 = wheel_loads）。"""
+        """纵向气动阻力 N（P2a/Phase 1.3：含 DRS 缩放与可选诱导阻力耦合，不触碰 ge 快照）。"""
         v2 = vx * vx
         kd = float(self.aero_p.get("k_drag", 0.35))
         cd = self.drs_cd_scale if drs else 1.0
-        return kd * v2 * cd
+        cd_ind = 1.0
+        if self.aero_cd_cl_gain != 0.0:
+            kf = float(self.aero_p.get("k_down_f", 0.55))
+            kr = float(self.aero_p.get("k_down_r", 0.45))
+            if (kf + kr) > 1e-9:
+                h_f, h_r = self._ride_h()
+                gf, gr, g_rake, _ = self._aero_cl_ratio(h_f, h_r)
+                cl_ratio = (kf * gf * g_rake + kr * gr * g_rake) / (kf + kr)
+                cd_ind = 1.0 + self.aero_cd_cl_gain * max(0.0, cl_ratio - 1.0)
+        return kd * v2 * cd * cd_ind
 
     def wheel_loads(self, vx: float, drs: bool = False) -> dict[str, float]:
         q = QuasiInputs(gy=self.prev_ay / G, gx=self.prev_ax / G)
@@ -329,15 +384,15 @@ class VehiclePlanar:
             ts.alpha_st = ts.alpha_lat    # 失活轮：松弛目标=当前值（不衰减，状态冻结）
         else:
             alpha_st = math.atan2(vwy, max(abs(vwx), 0.5))
-            # ★ 松弛（F-22/F-24 修复，2026-08-30）：derivs 保持纯函数——只记录
-            #   侧偏目标，不推进状态（RK2 中间评估不得污染滞后状态）；推进在
-            #   step() 末尾用解析精确解 1−e^(−dt·vx/σ) 每步积分一次（无条件稳定）。
             ts.alpha_st = alpha_st
             a_lat = ts.alpha_lat
-            mu_fz = self.mu * fz
+            mu_w = self.mu_w.get(w, self.mu)
+            cg_w = self.cg_w.get(w, self.Cg)
+            kp_w = self.kappa_peak_w.get(w, self.kappa_peak)
+            mu_fz = mu_w * fz
             # ★ 外倾推力项（线性增益，与 MF 峰值解耦采用 μ 归一）
             fy_w = -float(self.tires[w].fy(math.degrees(a_lat), fz))
-            fy_w += -self.Cg * cam_deg * fz              # ★ 外倾推力（cam_deg 为弧度，γ>0 产生反向 Fy）
+            fy_w += -cg_w * cam_deg * fz              # ★ 外倾推力（cam_deg 为弧度，γ>0 产生反向 Fy）
             # 纵向：动力包络（★ 恒扭矩-恒功率，前后分配 drive_split_f）或制动（参数化分配）
             fx_w = 0.0
             if diff_force_n is not None:
@@ -371,24 +426,14 @@ class VehiclePlanar:
                 # 单测（只开开关、不给差速器）覆盖不到 —— 集成缺口比 bug 本身更值得记。
                 r_use_mm = (self.v.front.tire_radius if w in ("FR", "FL")
                             else self.v.rear.tire_radius) or 325.0
-                kappa_q = quasi_steady_slip(fx_w, mu_fz, self.kappa_peak)
+                kappa_q = quasi_steady_slip(fx_w, mu_fz, kp_w)
                 omega_q = quasi_steady_omega(vx, kappa_q, r_use_mm / 1000.0)
             # ★ 摩擦圆 + 利用率输出
             if self.tire_combined:
-                # 联合滑移（相似法，2026-11-20）。
-                # ★ 制动力/驱动力**按附着利用率下达**，而不是按力下达：
-                #   踏板需求归一化成 u = |Fx_demand|/μFz ∈ [0,1]（= 目标总滑移占比），
-                #   目标总滑移 s_t = s_peak·u；侧向滑移 sy 由运动学固定，先占额度，
-                #   剩余才给纵向：sx = √(max(0, s_t² − sy²))。
-                # ⚠ 为什么必须这样：若把需求直接当力（旧写法），满制动 ⇒ κ=κ_peak，
-                #   一旦有侧偏，总滑移就**越过峰值**，侧向力被压掉且纵向也变小 ⇒
-                #   实测"直道 30 m/s 重刹入弯" max_slip 从 10.5° 涨到 82°（打转）。
-                #   改为利用率口径后：踏板 100% 恰落在峰上，转弯时自动让出纵向额度，
-                #   总力恒 ≤ μFz，不会再越过峰值。
                 P = self.tires[w].p
                 _by, _cy, _ey = (float(P.get("By", 9.0)), float(P.get("Cy", 1.2)),
                                  float(P.get("Ey", 0.0)))
-                _kp = float(self.kappa_peak) if self.kappa_peak > 0 else 0.12
+                _kp = float(kp_w) if kp_w > 0 else 0.12
                 _sp = solve_s_peak(_cy, _ey)
                 _sy = _by * math.tan(a_lat)
                 _u = min(1.0, abs(fx_w) / max(mu_fz, 1.0))
@@ -402,7 +447,7 @@ class VehiclePlanar:
                     _arg = _s - _ey * (_s - math.atan(_s))
                     _F = mu_fz * math.sin(_cy * math.atan(_arg))
                     fx_w = _F * _sx / _s
-                    fy_w = -_F * _sy / _s - self.Cg * cam_deg * fz
+                    fy_w = -_F * _sy / _s - cg_w * cam_deg * fz
                 else:
                     fy_w = -self.Cg * cam_deg * fz
                 if abs(_sx) > 1e-12:
@@ -602,6 +647,20 @@ def run_track_sim(req: TrackSimRequest) -> dict:
     iz, _iz_src = resolve_yaw_inertia(req.iz_kg_m2, v.mass_kg, v.wheelbase_mm)
     _iz_source = _iz_src
     pt = req.powertrain.model_dump() if req.powertrain else {}
+    # Phase 4.1：前端 PowertrainSpec 的分轴差速器 diffF/diffR → Python front_diff/rear_diff（仅在携带时映射，
+    # 保持未传差速器字段的历史请求与对拍锚逐位不变）。
+    if req.powertrain is not None:
+        if pt.get("front_diff") is None and pt.get("diffF") is not None:
+            pt["front_diff"] = pt["diffF"]
+        if pt.get("rear_diff") is None and pt.get("diffR") is not None:
+            pt["rear_diff"] = pt["diffR"]
+        has_diff = pt.get("front_diff") is not None or pt.get("rear_diff") is not None
+        if has_diff and pt.get("drive_split_f", 0.0) == 0.0:
+            _drv = str(pt.get("drive") or "")
+            if _drv == "fwd":
+                pt["drive_split_f"] = 1.0
+            elif _drv.startswith("awd"):
+                pt["drive_split_f"] = float(pt.get("splitFront", 0.2))
     # G31-P7：请求带 powertrain.ice 时，用其等效轮上扭矩上限覆盖 T_max（一档）；
     # 缺省（None 或无 ice）保持旧 T_max/P_kw 路径逐位不变（对拍锚）。
     # 旧路径把 T_max 视为**轮上扭矩** N·m（wheel_force 内按每轮 tire_radius 折力），
@@ -621,7 +680,8 @@ def run_track_sim(req: TrackSimRequest) -> dict:
         if _p_kw > 0.0:
             pt["P_kw"] = _p_kw
     aero = req.aero.model_dump() if req.aero else {}
-    car = VehiclePlanar(v, req.tire, req.kc_luts, iz, pt, aero)
+    car = VehiclePlanar(v, req.tire, req.kc_luts, iz, pt, aero,
+                        front_tire=req.front_tire, rear_tire=req.rear_tire)
     # M19：轮自由度开关（默认关 ⇒ 历史数值逐位不变）
     car.wheel_dof = bool(getattr(req, "wheel_dof", False))
     car.tire_combined = bool(getattr(req, "tire_combined", False))
@@ -667,7 +727,8 @@ def run_track_sim(req: TrackSimRequest) -> dict:
                    "ay": round(car.prev_ay, 2), "ax": round(car.prev_ax, 2),
                    "delta": round(delta, 4),
                    "throttle": round(throttle, 2), "brake": round(brake, 2),
-                   "drs": int(drs_on), "ge_f": round(car._ge_f, 4), "ge_r": round(car._ge_r, 4)}
+                   "drs": int(drs_on), "ge_f": round(car._ge_f, 4), "ge_r": round(car._ge_r, 4),
+                   "cop_f": round(car._cop_bias_f, 4)}
             for w in _WHEELS:
                 row[f"alpha_{w}"] = round(diag[w]["alpha"], 3)
                 row[f"alphaL_{w}"] = round(diag[w]["alpha_lat"], 3)
@@ -706,6 +767,7 @@ def run_track_sim(req: TrackSimRequest) -> dict:
                     "aero_n": round(car._aero_down_n, 1),
                     "drs_frac": round(drs_steps / max(1, n_steps), 5),
                     "ge_f": round(car._ge_f, 4), "ge_r": round(car._ge_r, 4),
+                    "cop_f": round(car._cop_bias_f, 4), "rake_mm": round(car._rake_mm, 2),
                     # T2（M21）：越界夹紧计数（数值型；布尔开关见下方 flags 通道）
                     "kc_clamp_events": float(getattr(car, "kc_clamp_events", 0)),
                     "kc_spline_hits": float(getattr(car, "_kc_spline_hits", 0))},

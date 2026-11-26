@@ -81,18 +81,43 @@ def arb_corner_stiffness(k_front_nm_rad: float, k_rear_nm_rad: float,
     return K
 
 
+def heave_third_corner_stiffness(k_front_n_m: float, k_rear_n_m: float) -> np.ndarray:
+    """中央第 3 垂向/抗俯仰元件的等价逐角刚度矩阵（4×4，[FL, FR, RL, RR]）。
+
+    能量 U = ½ K_h·z_h²，其中轴垂向平均行程 z_h = (z_L + z_R)/2 ⇒
+    对称矩阵元 K_axle = (K_h / 4) * [[1, 1], [1, 1]]。
+    对纯侧倾 (z_L = -z_R) 与翘曲模态贡献恒为 0，实现严格垂向/侧倾解耦。
+    """
+    hf = _check("heave_third_front", k_front_n_m, allow_zero=True)
+    hr = _check("heave_third_rear", k_rear_n_m, allow_zero=True)
+    K = np.zeros((4, 4), dtype=float)
+    for (i, j, kh) in ((0, 1, hf), (2, 3, hr)):
+        if kh > 0.0:
+            c = kh / 4.0
+            K[i, i] += c
+            K[j, j] += c
+            K[i, j] += c
+            K[j, i] += c
+    return K
+
+
 def per_corner_stiffness_matrix(corner_rates_n_m, *, arb_front_nm_rad: float = 0.0,
                                 arb_rear_nm_rad: float = 0.0,
                                 half_track_front_m: float = 0.62,
-                                half_track_rear_m: float = 0.62) -> np.ndarray:
-    """逐角弹簧（对角） + ARB 的合成刚度矩阵。"""
+                                half_track_rear_m: float = 0.62,
+                                heave_third_front_n_m: float = 0.0,
+                                heave_third_rear_n_m: float = 0.0) -> np.ndarray:
+    """逐角弹簧（对角） + ARB + 中央第 3 垂向元件的合成刚度矩阵。"""
     r = np.asarray(corner_rates_n_m, dtype=float)
     if r.shape != (4,):
         raise AuditInvalid(f"需要 4 个逐角刚度（FL,FR,RL,RR），得到 shape={r.shape}")
     if not np.all(np.isfinite(r)) or np.any(r < 0.0):
         raise AuditInvalid("逐角刚度必须有限且非负")
-    return np.diag(r) + arb_corner_stiffness(arb_front_nm_rad, arb_rear_nm_rad,
-                                             half_track_front_m, half_track_rear_m)
+    K = np.diag(r) + arb_corner_stiffness(arb_front_nm_rad, arb_rear_nm_rad,
+                                          half_track_front_m, half_track_rear_m)
+    if heave_third_front_n_m or heave_third_rear_n_m:
+        K = K + heave_third_corner_stiffness(heave_third_front_n_m, heave_third_rear_n_m)
+    return K
 
 
 def modal_audit(K: np.ndarray) -> dict:

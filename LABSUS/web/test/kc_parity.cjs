@@ -64,6 +64,14 @@ function collectJsSnapshots() {
       arbR: arbRate(0.55, S.rear),
       modal: modalAuditJS(),
     })`, ctx);
+    if (p === 'formula') {
+      snap.modal3rd = vm.runInContext(`(() => {
+        S.front.heave3rd = { enabled: true, kS: 140, cB: 6, cR: 8, mr: 0.85, gapMm: 0 };
+        const m3 = modalAuditJS();
+        S.front.heave3rd.enabled = false;
+        return m3;
+      })()`, ctx);
+    }
     out[p] = snap;
   }
   return out;
@@ -125,6 +133,11 @@ for name, d in data.items():
     darb = abs(py_arbF["k"] - d["arbF"]["k"])
     worst["arb"] = max(worst["arb"], darb)
     assert darb < 1e-6, f"{name} arb diff {darb}"
+    dmr0_f = abs(chassis.mr_at_zero(ax, ax.points, False) - d["mrRefF"])
+    dmr0_r = abs(chassis.mr_at_zero(rax, rax.points, False) - d["mrRefR"])
+    worst["mr"] = max(worst["mr"], dmr0_f, dmr0_r)
+    assert dmr0_f < 1e-3, f"{name}.front mr_at_zero diff {dmr0_f}"
+    assert dmr0_r < 1e-3, f"{name}.rear mr_at_zero diff {dmr0_r}"
     creq = v3models.ChassisRequest(
         vehicle=v3models.VehicleSpec(
             wheelbase_mm=d["S_wb"], mass_kg=d["S_mTotal"], sprung_mass_kg=d["S_mSprung"],
@@ -138,6 +151,32 @@ for name, d in data.items():
     worst["couple"] = max(worst["couple"], dcoup)
     assert rwarp < 5e-3, f"{name} warp rel diff {rwarp}"
     assert dcoup < 5e-3, f"{name} couple diff {dcoup}"
+    if d.get("modal3rd"):
+        ax3 = ax.model_copy(update={
+            "third_element": v3models.ThirdElementSpec(
+                enabled=True, k_heave_n_mm=140.0, c_bump_ns_mm=6.0, c_reb_ns_mm=8.0, mr=0.85, gap_mm=0.0
+            )
+        })
+        creq3 = v3models.ChassisRequest(
+            vehicle=v3models.VehicleSpec(
+                wheelbase_mm=d["S_wb"], mass_kg=d["S_mTotal"], sprung_mass_kg=d["S_mSprung"],
+                hcg_mm=d["S_hcg"], hs_mm=d["S_hs"], front=ax3, rear=rax,
+            )
+        )
+        ld3 = chassis.solve_chassis(creq3).loads
+        m3 = d["modal3rd"]
+        for py_v, js_v, lbl in (
+            (ld3.heave_rate_n_m, m3["kHeave"], "kHeave"),
+            (ld3.roll_rate_modal_n_m, m3["kRoll"], "kRoll"),
+            (ld3.pitch_rate_n_m, m3["kPitch"], "kPitch"),
+            (ld3.warp_rate_n_m, m3["kWarp"], "kWarp"),
+        ):
+            rel3 = abs(py_v - js_v) / max(1.0, abs(py_v))
+            assert rel3 < 1e-4, f"{name} 3rd {lbl} rel diff {rel3}"
+        assert abs(ld3.mode_coupling_ratio - m3["coupleRatio"]) < 1e-4, f"{name} 3rd couple diff"
+        assert abs(ld3.roll_rate_modal_n_m - ld.roll_rate_modal_n_m) < 1e-6, "3rd element leaked into roll"
+        assert abs(ld3.warp_rate_n_m - ld.warp_rate_n_m) < 1e-6, "3rd element leaked into warp"
+        assert ld3.heave_rate_n_m > ld.heave_rate_n_m and ld3.pitch_rate_n_m > ld.pitch_rate_n_m
 print(f"[PASS] K&C parity 4 presets x 2 axles: dCam={worst['cam']:.2e} dToe={worst['toe']:.2e} dRC={worst['rc']:.2e} dDmp={worst['dmp']:.2e} dMR={worst['mr']:.2e} dArb={worst['arb']:.2e} warpRel={worst['warp']:.2e} couple={worst['couple']:.2e}")
 `;
 

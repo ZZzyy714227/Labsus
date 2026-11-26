@@ -36,6 +36,8 @@ from src.api import v3service  # noqa: E402
 from src.api.v3models import (  # noqa: E402
     ChassisRequest,
     KandcRequest,
+    OptimizeRequest,
+    OptimizeResponse,
     PoseRequest,
     TireFitRequest,
     TireFitResponse,
@@ -43,6 +45,7 @@ from src.api.v3models import (  # noqa: E402
     TrackSimResponse,
 )
 from src.core.json_util import wash_json as _wash_json  # noqa: E402
+from src.solver.optimizer import run_multi_objective_optimize  # noqa: E402
 from src.solver.tire_fit import fit_tire_params  # noqa: E402
 from src.solver.transient import run_track_sim  # noqa: E402
 
@@ -162,6 +165,15 @@ def simulate_track(req: TrackSimRequest) -> dict:
         return _wash_json(run_track_sim(req))
     except Exception as exc:  # noqa: BLE001
         _handle_api_error(exc, "transient sim")
+
+
+@app.post("/api/v3/chassis/optimize", response_model=OptimizeResponse)
+def chassis_optimize(req: OptimizeRequest) -> dict:
+    """Phase 2: Python 多目标约束优化（硬点 + 弹簧/ARB/第3元件，输出帕累托前沿）。"""
+    try:
+        return _wash_json(run_multi_objective_optimize(req).model_dump())
+    except Exception as exc:  # noqa: BLE001
+        _handle_api_error(exc, "optimizer")
 
 
 @app.post("/api/v3/tire/fit", response_model=TireFitResponse)

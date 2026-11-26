@@ -60,7 +60,8 @@ def corner_pose(ax: AxleSpec, points: dict, travel: float, rack: float,
     mech = _new_mech(points, left=left, arch=ax.arch)
     rep = solve_pose(mech, travel, rack)
     m = pose_metrics(mech, ax.tire_radius,
-                     DesignSpec(camber_deg=ax.camber_deg, toe_deg=ax.toe_deg))
+                     DesignSpec(camber_deg=ax.camber_deg, toe_deg=ax.toe_deg),
+                     arch=ax.arch)
     side = "L" if left else "R"
     if not rep.ok:
         warn = [f"{side} corner residual {rep.residual:.3f} mm"]
@@ -77,30 +78,23 @@ def corner_pose(ax: AxleSpec, points: dict, travel: float, rack: float,
 def mr_at_zero(ax: AxleSpec, points: dict, left: bool) -> float:
     """MR@0：damper 对轮跳的中心差分导数绝对值（|ΔL/Δtravel|，±2mm）。
 
-    P2（2026-08-22）：依赖 rocker 真实三维轴 + strut_attach（ax.arch）；
-    旧固定 X 轴下压缩侧摇臂无解 → RK_DAMPER 不更新 → ±2mm 差分失真（3.98）。
+    direct 架构减振器直连轮侧 UP4（STRUT_OUT）→ 车身 DAMPER_CHASSIS；
+    pushrod/pullrod 摇臂架构取摇臂端 RK_DAMPER → 车身 DAMPER_CHASSIS（与 v3service.pose_metrics 同源）。
 
-    MR 取绝对值：下游仅用 mr²（kw=kS·mr²、kphi∝mr²），符号无关。符号在
-    pullrod/uca 布局可为负（压缩行程减振器伸长，实测后轴 -0.167），若不加
-    abs 会被旧 max(0.05) 地板掩盖。分支/数值与前端 mrRef 常量的差距
-    （前 0.47 vs 0.75、后 0.17 vs 0.78）登记 OpenItem-B：摇臂双根分支选择
-    （最近根 vs 投影全局解）与 FE 弹簧力平衡分支的差异。
-
-    F-67（2026-08-30）：不再吞异常 —— 任一姿态求解失败即抛出让调用方
-    _resolve_mr 统一兜底（此前 except 静默返回 0.75，后轴也被回退到前轴
-    常量）；同时检查 solve_pose 的 rep.ok，失败解的 damper 长度不再进 MR。
+    MR 取绝对值：下游仅用 mr²（kw=kS·mr²、kphi∝mr²），符号无关。
     """
+    dmp_node = "UP4" if ax.arch == "direct" else "RK_DAMPER"
     mech = _new_mech(points, left=left, arch=ax.arch)
     rep1 = solve_pose(mech, 2.0, 0.0)
     if not rep1.ok:
         raise RuntimeError(f"mr_at_zero: +2mm pose 残差 {rep1.residual:.3f}mm > 0.02")
-    d1 = mech.node("RK_DAMPER").pos - mech.node("DAMPER_CHASSIS").pos
+    d1 = mech.node(dmp_node).pos - mech.node("DAMPER_CHASSIS").pos
     lp = float(np.linalg.norm(d1))
     mech2 = _new_mech(points, left=left, arch=ax.arch)
     rep2 = solve_pose(mech2, -2.0, 0.0)
     if not rep2.ok:
         raise RuntimeError(f"mr_at_zero: -2mm pose 残差 {rep2.residual:.3f}mm > 0.02")
-    d2 = mech2.node("RK_DAMPER").pos - mech2.node("DAMPER_CHASSIS").pos
+    d2 = mech2.node(dmp_node).pos - mech2.node("DAMPER_CHASSIS").pos
     lm = float(np.linalg.norm(d2))
     return max(0.02, abs(-(lp - lm) / 4.0))
 
@@ -179,7 +173,7 @@ def axle_rc_sweep(ax: AxleSpec, lim: float = 90.0, n: int = 21) -> dict:
     rc: list[float | None] = []
     for t in xs:
         solve_pose(mech, t, 0.0)
-        m = pose_metrics(mech, ax.tire_radius, design)
+        m = pose_metrics(mech, ax.tire_radius, design, arch=ax.arch)
         rc.append(None if m["rc_h"] is None else float(m["rc_h"]))
     out = {"travel": xs, "rc_h": rc}
     with _RC_SWEEP_LOCK:
@@ -203,6 +197,14 @@ def _interp_fb(xs: list[float], ys: list, x: float, fb: float) -> float:
     return float(y0 + (y1 - y0) * t)
 
 
+def _third_heave_wheel_rate_n_m(ax: AxleSpec) -> float:
+    """中央第 3 垂向元件轮端等效刚度 (N/m)：仅 pushrod/pullrod 且无介入间隙时计入线性模态矩阵。"""
+    te = getattr(ax, "third_element", None)
+    if te is None or not te.enabled or ax.arch == "direct" or te.gap_mm > 0.0:
+        return 0.0
+    return float(te.k_heave_n_mm) * 1000.0 * float(te.mr) * float(te.mr)
+
+
 def _kw_at(ax: AxleSpec, tr: float, kw0_nm: float) -> float:
     """轮端刚度 @行程（N/m）：kw_curve 插值（N/mm→N/m）优先，否则常数 kw0。"""
     cur = ax.kw_curve
@@ -218,7 +220,9 @@ def quasi_loads(vehicle: VehicleSpec, q: QuasiInputs,
                 mr: dict[str, float], rcH: dict[str, float],
                 rc_sw: dict[str, dict],
                 warnings: list[str] | None = None,
-                tire=None) -> ChassisLoads:
+                tire=None,
+                front_tire=None,
+                rear_tire=None) -> ChassisLoads:
     """准静态载荷转移 —— 侧倾耦合迭代（镜像前端 solveQuasiStatic 修复版）。
 
     3 轮迭代：每轮由当前侧倾角解外侧（压缩侧）轮行程差 dt=roll·半轮距 →
@@ -371,21 +375,19 @@ def quasi_loads(vehicle: VehicleSpec, q: QuasiInputs,
         # 注意 FzNom 仍用于 D 的量级（μ_nom=Fy0/FzNom 标定不变）。
         fz_ref_v = max(1.0, mT * G / 4.0)
 
-        def _ca_mf(fz_w: float, k: float = 1.0) -> float:
-            """侧偏刚度 Cα（N/rad）——委托 tire_mf 的唯一实现（M5 单源化）。
-
-            此前这里是该公式的第三份拷贝（另两份在 tire_mf 的
-            evaluate_magic_formula_fy 与 MagicFormulaSub._d）。
-            M8：参考载荷取 `tire.FzRef`（请求显式给出时）否则整车静轮载均值。
-            """
-            return cornering_stiffness(fz_w, Fy0=tire.Fy0, By=tire.By,
-                                       Cy=tire.Cy, FzNom=tire.FzNom,
-                                       LS=tire.LS, axle_scale=k,
-                                       FzRef=tire.FzRef if tire.FzRef else fz_ref_v)
+        def _ca_mf(fz_w: float, k: float = 1.0, t_src=None) -> float:
+            """侧偏刚度 Cα（N/rad）——委托 tire_mf 的唯一实现（M5 单源化）。"""
+            ts = t_src or tire
+            return cornering_stiffness(fz_w, Fy0=ts.Fy0, By=ts.By,
+                                       Cy=ts.Cy, FzNom=ts.FzNom,
+                                       LS=ts.LS, axle_scale=k,
+                                       FzRef=ts.FzRef if ts.FzRef else fz_ref_v)
+        tf_spec = front_tire or tire
+        tr_spec = rear_tire or tire
         fy_f = mT * ay * (b / L)
         fy_r = mT * ay * (a / L)
-        ca_f = _ca_mf(fz["FL"], k_f) + _ca_mf(fz["FR"], k_f)
-        ca_r = _ca_mf(fz["RL"], k_r) + _ca_mf(fz["RR"], k_r)
+        ca_f = _ca_mf(fz["FL"], k_f, tf_spec) + _ca_mf(fz["FR"], k_f, tf_spec)
+        ca_r = _ca_mf(fz["RL"], k_r, tr_spec) + _ca_mf(fz["RR"], k_r, tr_spec)
         # ── M11（2026-09-20）· P12 外倾→抓地耦合 ────────────────────────────
         # 真车上 ARB 的另一条（常是主导的）平衡杠杆是"侧倾→外倾→抓地"，而旧模型
         # 的 US 梯度只含 Cα(Fz)：ARB 只能靠载荷敏感性间接影响平衡。实测前 ARB
@@ -408,21 +410,23 @@ def quasi_loads(vehicle: VehicleSpec, q: QuasiInputs,
         cam_gain_f = vehicle.front.camber_gain_deg_per_25mm
         cam_gain_r = vehicle.rear.camber_gain_deg_per_25mm
         cam_f = cam_r = 0.0
-        if tire.Cg and (cam_gain_f or cam_gain_r):
-            def _camber_thrust(axle_camber, gain_per_25mm, dz_outer, fz_out, fz_in):
+        cg_f = float(getattr(tf_spec, "Cg", 0.0) or 0.0)
+        cg_r = float(getattr(tr_spec, "Cg", 0.0) or 0.0)
+        if (cg_f or cg_r) and (cam_gain_f or cam_gain_r):
+            def _camber_thrust(cg_coef, axle_camber, gain_per_25mm, dz_outer, fz_out, fz_in):
                 """外轮 dz=+dt、内轮 dz=−dt；返回该轴外倾推力之和（N，朝弯心为正）。"""
+                if not cg_coef or not gain_per_25mm:
+                    return 0.0
                 g_out = axle_camber + (gain_per_25mm / 25.0) * dz_outer
                 g_in = axle_camber - (gain_per_25mm / 25.0) * dz_outer
-                return (tire.Cg * (-math.radians(g_out)) * fz_out
-                        + tire.Cg * (-math.radians(g_in)) * fz_in)
-            # 受载侧：Gy>0 → FR；Gy<0 → FL。dt_f 的符号随 roll_rad（∝ay）自动跟随，
-            # 故只需按"外=+dt / 内=−dt"配对，无需再乘 sgnY（乘了会双重取反）。
+                return (cg_coef * (-math.radians(g_out)) * fz_out
+                        + cg_coef * (-math.radians(g_in)) * fz_in)
             if (q.gy or 0.0) >= 0:
-                cam_f = _camber_thrust(vehicle.front.camber_deg, cam_gain_f, dt_f, fz["FR"], fz["FL"])
-                cam_r = _camber_thrust(vehicle.rear.camber_deg, cam_gain_r, dt_r, fz["RR"], fz["RL"])
+                cam_f = _camber_thrust(cg_f, vehicle.front.camber_deg, cam_gain_f, dt_f, fz["FR"], fz["FL"])
+                cam_r = _camber_thrust(cg_r, vehicle.rear.camber_deg, cam_gain_r, dt_r, fz["RR"], fz["RL"])
             else:
-                cam_f = _camber_thrust(vehicle.front.camber_deg, cam_gain_f, dt_f, fz["FL"], fz["FR"])
-                cam_r = _camber_thrust(vehicle.rear.camber_deg, cam_gain_r, dt_r, fz["RL"], fz["RR"])
+                cam_f = _camber_thrust(cg_f, vehicle.front.camber_deg, cam_gain_f, dt_f, fz["FL"], fz["FR"])
+                cam_r = _camber_thrust(cg_r, vehicle.rear.camber_deg, cam_gain_r, dt_r, fz["RL"], fz["RR"])
         if ca_f > 1e-6 and ca_r > 1e-6:
             alpha_f = ((fy_f - cam_f) / ca_f) * R2D
             alpha_r = ((fy_r - cam_r) / ca_r) * R2D
@@ -431,27 +435,27 @@ def quasi_loads(vehicle: VehicleSpec, q: QuasiInputs,
         warnings.append("|gy|<0.02g：不足转向梯度与前后侧偏角不计算（线性区除零保护）")
 
     # ── Jacking 效应（kinematics.jacking 同源，讲义 EP10）──
+    kh3_f = _third_heave_wheel_rate_n_m(vehicle.front)
+    kh3_r = _third_heave_wheel_rate_n_m(vehicle.rear)
     f_jack_f = mS * ay * (b / L) * (2.0 * zrc_f / tf)
     f_jack_r = mS * ay * (a / L) * (2.0 * zrc_r / tr)
     f_jack = f_jack_f + f_jack_r
-    jack_heave_mm = f_jack / ((kw_f0 + kw_r0) / 1000.0)   # 簧载 heave（mm）
+    jack_heave_mm = f_jack / ((kw_f0 + kw_r0 + 0.5 * (kh3_f + kh3_r)) / 1000.0)   # 簧载 heave（mm）
 
-    # ── 模态审计（2026-11-20 接线：此前 `suspension_audit` 只被测试引用）──
-    # 把「逐角弹簧 + ARB」的 4×4 刚度矩阵变换到 heave/roll/pitch/warp 模态基。
-    # 对用户真正有用的两个量：
-    #   · warp 模态刚度 —— 单轮受扰（过路肩/减速带）时车身的实际抵抗，ARB 对它无贡献
-    #   · roll↔warp 耦合比 —— ARB 只进 roll，但会把 roll 与 warp 耦合起来，这是
-    #     "加大前 ARB 为什么也让单轮工况变硬"的定量解释
-    # 单位换算：audit 的 k_arb 定义是 a = k_arb/(4·t_half²)，而本文件的 kphi_arb 是
-    # **侧倾刚度** = 2·a·t_half² ⇒ k_arb = 2·kphi_arb。半轮距 = 全轮距/2。
+    # ── 模态审计（2026-11-20 接线；2026-11-24 接入强约束中央第 3 垂向元件）──
     _K4 = per_corner_stiffness_matrix(
         [kwf, kwf, kwr, kwr],
         arb_front_nm_rad=2.0 * kphi_arb_f,
         arb_rear_nm_rad=2.0 * kphi_arb_r,
         half_track_front_m=tf / 2.0,
         half_track_rear_m=tr / 2.0,
+        heave_third_front_n_m=kh3_f,
+        heave_third_rear_n_m=kh3_r,
     )
     _ma = modal_audit(_K4)
+    heave_rate = float(_ma["modal_rates"]["heave"])
+    roll_rate_modal = float(_ma["modal_rates"]["roll"])
+    pitch_rate = float(_ma["modal_rates"]["pitch"])
     warp_rate = float(_ma["modal_rates"]["warp"])
     coupling_ratio = float(_ma["coupling_ratio"])
 
@@ -466,6 +470,9 @@ def quasi_loads(vehicle: VehicleSpec, q: QuasiInputs,
         us_grad_deg_per_g=round(us_grad, 4),
         alpha_f_deg=round(alpha_f, 4), alpha_r_deg=round(alpha_r, 4),
         jacking_f_n=round(f_jack, 1), jacking_heave_mm=round(jack_heave_mm, 4),
+        heave_rate_n_m=round(heave_rate, 1),
+        roll_rate_modal_n_m=round(roll_rate_modal, 1),
+        pitch_rate_n_m=round(pitch_rate, 1),
         warp_rate_n_m=round(warp_rate, 1),
         mode_coupling_ratio=round(coupling_ratio, 6),
     )
@@ -491,7 +498,8 @@ def _roll_steer_rate(vehicle: VehicleSpec) -> dict[str, float]:
 def _us_curve(vehicle: VehicleSpec, tire, mr: dict[str, float],
               rcH: dict[str, float], rc_sw: dict[str, dict],
               roll_steer: dict[str, float] | None = None,
-              n: int = 21, gy_max: float = 2.0) -> dict[str, list]:
+              n: int = 21, gy_max: float = 2.0,
+              front_tire=None, rear_tire=None) -> dict[str, list]:
     """不足转向特性 δ-ay 扫掠（底盘开发汇报核心图，讲义 EP11/EP12）。
 
     沿 gy 0→gy_max 均匀扫描准静态工况。完整版：
@@ -507,7 +515,8 @@ def _us_curve(vehicle: VehicleSpec, tire, mr: dict[str, float],
     for i in range(n):
         g = gy_max * i / (n - 1)
         q = QuasiInputs(gy=g, gx=0.0, aero_force_n=0.0, aero_bias=0.5)
-        ld = quasi_loads(vehicle, q, mr, rcH, rc_sw, warnings=None, tire=tire)
+        ld = quasi_loads(vehicle, q, mr, rcH, rc_sw, warnings=None,
+                         tire=tire, front_tire=front_tire, rear_tire=rear_tire)
         roll_rad = math.radians(ld.roll_deg)
         rs = 0.0
         if roll_steer:
@@ -612,9 +621,10 @@ def solve_chassis(req: ChassisRequest) -> ChassisPoseResponse:
         warnings.append(f"hs/hcg 记账不自洽：加权高度 {h_weighted:.0f}mm vs hcg "
                         f"{v_.hcg_mm:.0f}mm（载荷转移之和与整车公式将有偏差）")
     loads = quasi_loads(req.vehicle, req.quasi, mr, rcH, rc_sw, warnings=warnings,
-                        tire=req.tire)
+                        tire=req.tire, front_tire=req.front_tire, rear_tire=req.rear_tire)
     us_curve = _us_curve(req.vehicle, req.tire, mr, rcH, rc_sw,
-                         roll_steer=_roll_steer_rate(req.vehicle))
+                         roll_steer=_roll_steer_rate(req.vehicle),
+                         front_tire=req.front_tire, rear_tire=req.rear_tire)
     attitude = _attitude(trav, req.vehicle)
     return ChassisPoseResponse(
         status="SOLVER_FAILED" if "SOLVER_FAILED" in statuses else "VALID",

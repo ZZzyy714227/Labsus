@@ -94,6 +94,8 @@ def test_arb_and_modal_audit_parity(preset: str) -> None:
     )
     py_arb_f = chassis.arb_rate(ax)
     assert abs(py_arb_f["k"] - d["arbF"]["k"]) < 1e-6
+    assert abs(chassis.mr_at_zero(ax, ax.points, False) - d["mrRefF"]) < 1e-3
+    assert abs(chassis.mr_at_zero(rax, rax.points, False) - d["mrRefR"]) < 1e-3
 
     creq = v3models.ChassisRequest(
         vehicle=v3models.VehicleSpec(
@@ -109,6 +111,37 @@ def test_arb_and_modal_audit_parity(preset: str) -> None:
     ld = chassis.solve_chassis(creq).loads
     assert abs(ld.warp_rate_n_m - d["modal"]["kWarp"]) / max(1.0, ld.warp_rate_n_m) < 5e-3
     assert abs(ld.mode_coupling_ratio - d["modal"]["coupleRatio"]) < 5e-3
+
+    if d.get("modal3rd"):
+        ax3 = ax.model_copy(
+            update={
+                "third_element": v3models.ThirdElementSpec(
+                    enabled=True, k_heave_n_mm=140.0, c_bump_ns_mm=6.0, c_reb_ns_mm=8.0, mr=0.85, gap_mm=0.0
+                )
+            }
+        )
+        creq3 = v3models.ChassisRequest(
+            vehicle=v3models.VehicleSpec(
+                wheelbase_mm=d["S_wb"],
+                mass_kg=d["S_mTotal"],
+                sprung_mass_kg=d["S_mSprung"],
+                hcg_mm=d["S_hcg"],
+                hs_mm=d["S_hs"],
+                front=ax3,
+                rear=rax,
+            )
+        )
+        ld3 = chassis.solve_chassis(creq3).loads
+        m3 = d["modal3rd"]
+        assert abs(ld3.heave_rate_n_m - m3["kHeave"]) / max(1.0, ld3.heave_rate_n_m) < 1e-4
+        assert abs(ld3.roll_rate_modal_n_m - m3["kRoll"]) / max(1.0, ld3.roll_rate_modal_n_m) < 1e-4
+        assert abs(ld3.pitch_rate_n_m - m3["kPitch"]) / max(1.0, ld3.pitch_rate_n_m) < 1e-4
+        assert abs(ld3.warp_rate_n_m - m3["kWarp"]) / max(1.0, ld3.warp_rate_n_m) < 1e-4
+        assert abs(ld3.mode_coupling_ratio - m3["coupleRatio"]) < 1e-4
+        assert abs(ld3.roll_rate_modal_n_m - ld.roll_rate_modal_n_m) < 1e-6
+        assert abs(ld3.warp_rate_n_m - ld.warp_rate_n_m) < 1e-6
+        assert ld3.heave_rate_n_m > ld.heave_rate_n_m
+        assert ld3.pitch_rate_n_m > ld.pitch_rate_n_m
 
 
 def test_direct_run_pose_measures_strut_out_to_dmp_body() -> None:
