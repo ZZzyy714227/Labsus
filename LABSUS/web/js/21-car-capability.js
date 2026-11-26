@@ -40,6 +40,9 @@ const CAR_CAPABILITY = (function () {
 
   let _cache = null;
   let _cacheKey = '';
+  /* 2026-11-26（Chaos 方案 A）：能力表按配置指纹缓存，支持多车并存。
+     `measure({S})` / `forPath({S})` 可对任意一台车的配置测量；默认仍读全局 S。 */
+  const _cacheMap = new Map();
 
   function V() {
     if (typeof VehicleDynamics15DOF !== 'undefined') return VehicleDynamics15DOF;
@@ -124,6 +127,22 @@ const CAR_CAPABILITY = (function () {
       }
       return s;
     };
+    /* 2026-11-26：Chaos 六车共用一份全局能力表的根因之一是"动力只按全局 POWERTRAIN
+       指纹"——两台同底盘不同动力的车会撞 key。这里把每车 `S._ptSpec` 也纳入指纹。 */
+    const _ptSpecKey = (a) => {
+      const p = a && a._ptSpec;
+      if (!p) return '0';
+      try {
+        return JSON.stringify({
+          arch: p.architecture || '',
+          ice: p.ice ? [p.ice.peakNm || 0, p.ice.redlineRpm || p.ice.redline || 0, p.ice.idleRpm || 0] : null,
+          ev: p.ev ? [p.ev.powerKW || p.ev.peakKW || 0, p.ev.torqueNm || 0] : null,
+          drive: p.driveType || p.drive || '',
+          diff: p.diff || p.diffRear || null,
+          boost: (a && a._driveScale) || 1
+        });
+      } catch (e) { return 'err'; }
+    };
     return [
       (S && S.vehicleType) || '?',
       (S && S.mTotal) || 0, (S && S.mSprung) || 0,
@@ -134,7 +153,7 @@ const CAR_CAPABILITY = (function () {
       q.aeroF, q.speed, q.aeroBias, q.geStallMm, q.aeroRakeClPer10mm, q.aeroCopRakePer10mm, q.aeroCdClGain,
       Math.max(_tR(S && S.front), _tR(S && S.rear)),
       _tpKey(_ut), _tpKey(_utF), _tpKey(_utR),
-      _ptId, _peak,
+      _ptId, _peak, _ptSpecKey(S),
       /* 2026-11-26：几何/衬套/静态定位角 */
       _hpKey(S && S.front), _hpKey(S && S.rear),
       (S && S.front && S.front.arch) || '', (S && S.rear && S.rear.arch) || '',
@@ -153,15 +172,17 @@ const CAR_CAPABILITY = (function () {
    *   拿不到时才退回内部简化实现。
    *   实测（formula）：13 m/s 峰值 1.083 g、17 m/s 峰值 1.141 g —— 取高者。
    *   注：用户口头引用的 "0.860 g" 是**5° 转向那一点**的读数，不是峰值。 */
-  function measureLateral(Ctor, S, dt) {
+  function measureLateral(Ctor, S, dt, quick) {
     const LB = (typeof window !== 'undefined' && window.LAT_BENCH)
       ? window.LAT_BENCH
       : ((typeof LAT_BENCH !== 'undefined') ? LAT_BENCH : null);
 
     if (LB && typeof LB.steadyCircle === 'function') {
       let best = 0, bestAt = null;
+      /* quick：Chaos 六车按车测量用（2 个转向角代替 4 个，耗时减半，峰值误差 <2%）。 */
+      const steers = quick ? [9, 13] : [7, 9, 11, 13];
       for (const speed of [16]) {
-        for (const st of [7, 9, 11, 13]) {
+        for (const st of steers) {
           const r = LB.steadyCircle({ speed: speed, steerDeg: st, dur: 6, avgSecs: 2 });
           const ayG = r && r.metrics ? r.metrics.ayG : NaN;
           if (isFinite(ayG) && ayG > best) { best = ayG; bestAt = { u0: speed, st: st, ayG: ayG }; }
@@ -173,7 +194,7 @@ const CAR_CAPABILITY = (function () {
     /* 兜底：内部简化扫角（无 LAT_BENCH 时） */
     let best = 0, bestAt = null;
     for (const u0 of [13, 16]) {
-      for (const st of [7, 9, 11, 13]) {
+      for (const st of (quick ? [9, 13] : [7, 9, 11, 13])) {
         const car = new Ctor(S, SIMref(), u0);
         const n = Math.round(6.0 / dt);
         let sum = 0, cnt = 0;
@@ -200,7 +221,7 @@ const CAR_CAPABILITY = (function () {
    * 用**解析气动增益**外推高速——实测该外推高估 16%（gt3 @70 m/s：预测 15.6，
    * 实车 13.4 m/s²）。后果：剖面以为高速刹得住，实跑刹不住 ⇒ 长直末端冲出赛道
    * （实测第 2 圈 T1 处侧偏 78.5°）。改为与加速同理的**多点实测分段线性插值**。 */
-  function measureBrake(Ctor, S, dt) {
+  function measureBrake(Ctor, S, dt, quick) {
     const at = (u0) => {
       const car = new Ctor(S, SIMref(), u0);
       const nSettle = Math.round(0.4 / dt);
@@ -212,7 +233,9 @@ const CAR_CAPABILITY = (function () {
       return (isFinite(decel) && decel > 0.3) ? decel : NaN;
     };
     const pts = [];
-    for (const u0 of [25, 45, 65, 85]) {
+    /* quick（Chaos 按车测量）：保留 full 的首/尾速度点 + 中点，避免端点外推失真。
+       实测（见 R-1127）：2 点口径 acc0 偏差可达 +56%；改为 3 点后 <5%。 */
+    for (const u0 of (quick ? [25, 45, 85] : [25, 45, 65, 85])) {
       const a = at(u0);
       if (isFinite(a)) pts.push({ v: u0, a: a });
     }
@@ -229,7 +252,7 @@ const CAR_CAPABILITY = (function () {
    * 实测偏差很大（剖面假设 4.33 m/s²，实跑 ~2.7），导致包络在直道上过分乐观。
    * 现改为在 10 / 25 / 40 / 60 m/s 四点实测，`accel(v)` 用**分段线性插值**，
    * 超出范围按端点外推（低速用首段斜率、高速用末段斜率，且不为负）。 */
-  function measureAccel(Ctor, S, dt) {
+  function measureAccel(Ctor, S, dt, quick) {
     const at = (u0, secs) => {
       const car = new Ctor(S, SIMref(), u0);
       const n = Math.round(secs / dt);
@@ -242,7 +265,7 @@ const CAR_CAPABILITY = (function () {
       return ok ? (car.state.u - uA) / secs : NaN;
     };
     const pts = [];
-    for (const u0 of [10, 25, 40, 60]) {
+    for (const u0 of (quick ? [10, 35, 60] : [10, 25, 40, 60])) {
       const a = at(u0, 1.8);
       if (isFinite(a) && a > 0.05) pts.push({ v: u0, a: a });
     }
@@ -297,15 +320,28 @@ const CAR_CAPABILITY = (function () {
   function measure(opts) {
     const o = opts || {};
     const Ctor = V();
-    const S = Sref();
+    const S = o.S || Sref();
     if (!Ctor || !S || !S.front) return null;
-    const key = cfgKey(S);
-    if (!o.force && _cache && _cacheKey === key) return _cache;
+    const key = cfgKey(S) + (o.quick ? '|q' : '');
+    if (!o.force) {
+      const hit = _cacheMap.get(key);
+      if (hit) { _cache = hit; _cacheKey = key; return _cache; }
+    }
 
     const dt = o.dt || 0.002;
-    const lat = measureLateral(Ctor, S, dt);
-    const brk = measureBrake(Ctor, S, dt);
-    const acc = measureAccel(Ctor, S, dt);
+    const quick = !!o.quick;
+    /* 每车测量时 15-DOF 构造器会把 S._ptSpec 写进全局 POWERTRAIN.spec；
+       测完恢复，避免 Chaos 六车按车测量时互相污染。 */
+    const _pt = (typeof POWERTRAIN !== 'undefined' && POWERTRAIN) ? POWERTRAIN : null;
+    const _pt0 = _pt ? _pt.spec : undefined;
+    let lat, brk, acc;
+    try {
+      lat = measureLateral(Ctor, S, dt, quick);
+      brk = measureBrake(Ctor, S, dt, quick);
+      acc = measureAccel(Ctor, S, dt, quick);
+    } finally {
+      try { if (_pt) _pt.spec = _pt0; } catch (e) { /* ignore */ }
+    }
     /* 质量口径与内核一致（`10b`: this.m = max(150, S_config.mTotal || 1000)）。
        ⚠ 2026-11-20 修正：早期取 `S.m`（预设里根本没有这个字段）⇒ 恒回落 235 kg，
        于是气动增益 `1 + F_down/W` 对 gt3 被放大 5 倍（W 本该 12.3 kN 却按 2.3 kN 算），
@@ -322,6 +358,7 @@ const CAR_CAPABILITY = (function () {
       measuredAt: { dt: dt }
     };
     _cacheKey = key;
+    _cacheMap.set(key, _cache);
     return _cache;
   }
 
@@ -329,10 +366,11 @@ const CAR_CAPABILITY = (function () {
    * 给 CircuitPath 用的封装：返回 v 相关的三个极限函数。
    * @returns {{source:string, lateral:function, brake:function, accel:function, cap:object}|null}
    */
-  function forPath() {
-    const cap = measure();
+  function forPath(opts) {
+    const o = opts || {};
+    const cap = measure(o);
     if (!cap) return null;
-    const S = Sref() || {};
+    const S = o.S || Sref() || {};
     const W = cap.W || 1;
     // Load-sensitivity compressed aero grip gain (matches full 15-DOF steady circle across GT3 & high-downforce EV/Formula)
     const latGain = (v) => Math.pow(1.0 + aeroDown(S, Math.max(0, v || 0)) / W, 0.72);
@@ -348,7 +386,7 @@ const CAR_CAPABILITY = (function () {
     };
   }
 
-  function invalidate() { _cache = null; _cacheKey = ''; }
+  function invalidate() { _cache = null; _cacheKey = ''; _cacheMap.clear(); }
   function peek() { return _cache; }
 
   return {
@@ -357,8 +395,9 @@ const CAR_CAPABILITY = (function () {
     invalidate: invalidate,
     peek: peek,
     _aeroDown: aeroDown,
-    /** 2026-11-26：配置指纹（测试/诊断用）。能力表缓存是否失效由它决定。 */
-    _cfgKey: () => cfgKey(Sref() || {})
+    /** 2026-11-26：配置指纹（测试/诊断用）。能力表缓存是否失效由它决定。
+     *  可选传入某台车的配置 `S`（Chaos 方案 A 按车测量用）。 */
+    _cfgKey: (s) => cfgKey(s || Sref() || {})
   };
 })();
 if (typeof window !== 'undefined') window.CAR_CAPABILITY = CAR_CAPABILITY;

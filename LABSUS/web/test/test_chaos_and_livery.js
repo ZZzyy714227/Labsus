@@ -78,6 +78,23 @@ for (const trkId of ['devils_gauntlet', 'sky_jumper_gp']) {
   const cp = new ctx.ChaosTrackPath(trkId, 1.35);
   assert(cp.totalLength > 1200 && cp.halfWidth >= 4.5, `Chaos track [${trkId}] wide multi-car dimensions (${cp.totalLength.toFixed(1)}m, width=${(cp.halfWidth * 2).toFixed(1)}m)`);
 
+  /* 2026-11-26（方案 A）：共享几何 + 每车专属 v_max 剖面（能力函数随剖面传入） */
+  if (trkId === 'devils_gauntlet') {
+    const cfgLight = { vehicleType: 'formula', mTotal: 300, carEnvelope: true };
+    const cfgHeavy = { vehicleType: 'formula', mTotal: 1800, carEnvelope: true };
+    const pA = cp.forCar(cfgLight);
+    const pB = cp.forCar(cfgHeavy);
+    assert(pA && pA !== cp && pA.pts !== cp.pts && pA.pts.length === cp.pts.length && pA.pts[0].refX === cp.pts[0].refX,
+      `[${trkId}] forCar 生成共享几何的独立剖面（点数一致、ref 几何同源、可传出能力函数位）`);
+    let diffN = 0;
+    for (let i2 = 0; i2 < pA.pts.length; i2++) {
+      if (Math.abs(pA.pts[i2].v_max - pB.pts[i2].v_max) > 0.05) diffN++;
+    }
+    assert(diffN > 0,
+      `[${trkId}] 每车剖面不同：轻车 vs 重车 v_max 差异点 ${diffN}/${pA.pts.length}（粗糙/飞坡限速按车折减）`);
+    assert(cp.forCar(cfgLight) === pA, `[${trkId}] forCar 同配置命中缓存（返回同一剖面对象）`);
+  }
+
   // Check self-intersection clearance
   let minClear = Infinity;
   for (let i = 0; i < cp.pts.length; i += 2) {

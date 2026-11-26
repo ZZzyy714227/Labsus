@@ -158,8 +158,10 @@ function _chaosSpawnCarObj(livId, idx, path, startPt, startS, startD, startSpeed
     u: startSpeed, v: 0, w: 0, p: 0, q: 0, r: 0,
     omega: { FL: startSpeed / reF, FR: startSpeed / reF, RL: startSpeed / reR, RR: startSpeed / reR }
   });
+  /* 2026-11-26（方案 A）：共享几何 + 本车专属 v_max 剖面（按 cfgKey 缓存）。 */
+  const carPath = (path && typeof path.forCar === "function") ? path.forCar(S_cfg) : path;
   const pilot = new UniversalAutoPilot(S_cfg);
-  pilot.setPath(path);
+  pilot.setPath(carPath);
   pilot.eng = eng;
   pilot.active = true;
   pilot.kLat = 2.6;
@@ -183,6 +185,7 @@ function _chaosSpawnCarObj(livId, idx, path, startPt, startS, startD, startSpeed
     S_cfg,
     eng,
     pilot,
+    path: carPath,
     isPlayer: (livId === CHAOS_STAGE.playerLivery),
     wheelSpin: { FL: 0, FR: 0, RL: 0, RR: 0 },
     lastCtrl: { steer: 0, throttle: 0, brake: 0 },

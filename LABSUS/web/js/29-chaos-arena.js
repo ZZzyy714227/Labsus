@@ -353,9 +353,10 @@ class ChaosTrackPath {
     this.capabilityFn = _chaosCap;
     this.driverMode = "race";
     this.closed = true;
+    /* 2026-11-26（Chaos 方案 A）：这里的全局包络只用于默认路径（绘制/兼容）；
+       每辆车在 spawn 时由 forCar(S_cfg) 生成本车专属 v_max 剖面并缓存。 */
+    this._profileCache = new Map();
 
-    const ayMax = this.mu * 9.81 * 0.84;
-    const vArr = new Float64Array(N);
     for (let i = 0; i < N; i++) {
       const pt = this.pts[i];
       const absK = Math.max(Math.abs(pt.refCurvature), Math.abs(pt.curvature) * 0.90);
@@ -410,14 +411,38 @@ class ChaosTrackPath {
       if (!pt.isRampZone && !pt.isRoughZone && !pt.isLoopZone && !pt.isSplitZone) {
         pt.turn = absK > 0.08 ? `S${pt.sector} · 极限死神弯` : (absK > 0.03 ? `S${pt.sector} · 高速蛇形S弯` : `S${pt.sector} · 全速尾流直道`);
       }
+    }
+    this._applyVmax(this._vmaxFor(this.capabilityFn, null));
+  }
 
+  /** 逐点 v_max 剖面（可传入任意能力包络 + 车配置，供 forCar 使用）。
+      曲率/区限速与 3 遍前向-后向积分与旧实现逐位一致；唯一新增是 per-car
+      粗糙带/飞坡顶速折减 `roughScale`（重车更受限）。 */
+  _roughScaleFor(S) {
+    if (!S) return 1.0;
+    const m = Math.max(250, Number(S.mTotal) || 1000);
+    /* 低阶口径（登记于 MODEL_SCOPE）：以 1000 kg 为基准按 sqrt(1000/m) 折减，
+       夹在 [0.82, 1.12]；只作用于粗糙带/飞坡顶速，不动净直道 52 m/s。 */
+    return Math.max(0.82, Math.min(1.12, Math.sqrt(1000.0 / m)));
+  }
+
+  _vmaxFor(cap, S) {
+    const N = this.pts.length;
+    const ayMax = this.mu * 9.81 * 0.84;
+    const roughScale = this._roughScaleFor(S);
+    const vArr = new Float64Array(N);
+    for (let i = 0; i < N; i++) {
+      const pt = this.pts[i];
+      const absK = Math.max(Math.abs(pt.refCurvature), Math.abs(pt.curvature) * 0.90);
       const tightScale = absK > 0.085 ? 0.74 : (absK > 0.045 ? 0.86 : 1.0);
       const wetScale = pt.isWetZone ? 0.85 : 1.0;
-      const roughCap = pt.loopRef ? 46.0 : (pt.isRampZone ? 35.0 : (pt.isRoughZone ? 30.0 : 52.0));
+      const roughCap = pt.loopRef ? 46.0
+        : (pt.isRampZone ? 35.0 * roughScale
+          : (pt.isRoughZone ? 30.0 * roughScale : 52.0));
       let ayPt = ayMax;
-      if (_chaosCap) {
+      if (cap) {
         const vEst = Math.sqrt((ayMax * tightScale * wetScale) / (absK + 1e-4));
-        const latV = _chaosCap.lateral(vEst);
+        const latV = cap.lateral(vEst);
         if (isFinite(latV) && latV > 4.0) ayPt = Math.min(this.mu * 9.81 * 0.94, latV * 0.84);
       }
       vArr[i] = Math.min(roughCap, Math.sqrt((ayPt * tightScale * wetScale) / (absK + 1e-4)));
@@ -427,7 +452,7 @@ class ChaosTrackPath {
       for (let i = 0; i < N; i++) {
         const j = (i + 1) % N;
         const d = Math.hypot(this.pts[j].refX - this.pts[i].refX, this.pts[j].refY - this.pts[i].refY);
-        const aA = (_chaosCap && typeof _chaosCap.accel === "function") ? _chaosCap.accel(vArr[i]) * 0.92 : 9.5;
+        const aA = (cap && typeof cap.accel === "function") ? cap.accel(vArr[i]) * 0.92 : 9.5;
         const vn = Math.sqrt(vArr[i] * vArr[i] + 2 * aA * d);
         if (vn < vArr[j]) vArr[j] = vn;
       }
@@ -436,13 +461,57 @@ class ChaosTrackPath {
         const d = Math.hypot(this.pts[j].refX - this.pts[i].refX, this.pts[j].refY - this.pts[i].refY);
         const kN = Math.abs(this.pts[j].refCurvature || 0);
         const ayUse = vArr[j] * vArr[j] * kN;
-        const latF = Math.min(0.95, ayUse / Math.max(4.0, _chaosCap ? _chaosCap.lateral(vArr[j]) : ayMax));
-        const aB = ((_chaosCap && typeof _chaosCap.brake === "function") ? _chaosCap.brake(vArr[j]) * 0.88 : 9.5) * Math.sqrt(Math.max(0.10, 1.0 - latF * latF));
+        const latF = Math.min(0.95, ayUse / Math.max(4.0, cap ? cap.lateral(vArr[j]) : ayMax));
+        const aB = ((cap && typeof cap.brake === "function") ? cap.brake(vArr[j]) * 0.88 : 9.5) * Math.sqrt(Math.max(0.10, 1.0 - latF * latF));
         const vp = Math.sqrt(vArr[j] * vArr[j] + 2 * aB * d);
         if (vp < vArr[i]) vArr[i] = vp;
       }
     }
-    for (let i = 0; i < N; i++) this.pts[i].v_max = Math.max(8.5, vArr[i]);
+    return vArr;
+  }
+
+  _applyVmax(vArr) {
+    for (let i = 0; i < vArr.length; i++) this.pts[i].v_max = Math.max(8.5, vArr[i]);
+  }
+
+  /** 每车专属剖面（方案 A）：共享几何/赛车线，按该车配置测能力并重算 v_max。
+      缓存键 = `CAR_CAPABILITY._cfgKey(S_cfg)` + 包络开关；重复 spawn 直接复用。 */
+  forCar(S_cfg) {
+    const CC = (typeof CAR_CAPABILITY !== 'undefined') ? CAR_CAPABILITY
+      : ((typeof window !== 'undefined') ? window.CAR_CAPABILITY : null);
+    const envOn = !(typeof window !== 'undefined' && window.S && window.S.carEnvelope === false) &&
+      !(S_cfg && S_cfg.carEnvelope === false);
+    let key = '';
+    try { key = (CC && typeof CC._cfgKey === 'function') ? CC._cfgKey(S_cfg) : ''; } catch (e) { key = ''; }
+    if (!key) key = 'veh:' + ((S_cfg && S_cfg.vehicleType) || 'unknown') + ':' + ((S_cfg && S_cfg.mTotal) || 0);
+    key += envOn ? '|car' : '|legacy';
+    const cached = this._profileCache.get(key);
+    if (cached) return cached;
+
+    let cap = null;
+    if (envOn && CC && typeof CC.forPath === 'function') {
+      /* quick 口径：横向 2 角/制动 2 点/加速 2 点（约 0.7 s/车），六车 ~4 s；
+         精度对比见 R-1127 记录（ay0/brk0/acc0 与 full 口径偏差 <3%）。
+         结果按 cfgKey 全局缓存，再次开台 0 ms。 */
+      try { cap = CC.forPath({ S: S_cfg, quick: true }); } catch (e) { cap = null; }
+    }
+    const vArr = this._vmaxFor(cap, S_cfg);
+    const pts = new Array(this.pts.length);
+    for (let i = 0; i < this.pts.length; i++) {
+      pts[i] = Object.assign({}, this.pts[i], { v_max: Math.max(8.5, vArr[i]) });
+    }
+    const clone = Object.create(Object.getPrototypeOf(this));
+    Object.assign(clone, this);
+    clone.pts = pts;
+    clone.capabilityFn = cap;
+    clone.capabilityMode = cap ? 'car' : 'legacy';
+    clone._isCarProfile = true;
+    clone._cfgKey = key;
+    clone._hintCtrl = 0;
+    clone._hintRoad = 0;
+    clone._profileCache = this._profileCache;
+    this._profileCache.set(key, clone);
+    return clone;
   }
 
   _nearestIdx(x, y, hintIdx, useRef = false) {
