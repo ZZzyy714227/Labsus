@@ -83,11 +83,9 @@ function loadReal(webDir) {
   ctx.window.matchMedia = () => ({ matches: false });
   vm.createContext(ctx);
 
-  // 10-eval.js：剥掉顶层主题 IIFE（依赖 01-core.js 的 C/PAL，与本测试无关）
-  let evalSrc = fs.readFileSync(path.join(webDir, 'js', '10-eval.js'), 'utf8');
-  const te = evalSrc.indexOf('})();');
-  if (te > 0 && evalSrc.slice(0, te).includes('initTheme')) evalSrc = evalSrc.slice(te + 5);
-  vm.runInContext(evalSrc, ctx, { filename: '10-eval.js' });
+  // 10a-track-paths.js：TrackPath / CirclePath / StraightPath / CircuitPath
+  const trackPathsSrc = fs.readFileSync(path.join(webDir, 'js', '10a-track-paths.js'), 'utf8');
+  vm.runInContext(trackPathsSrc, ctx, { filename: '10a-track-paths.js' });
 
   // 11-stages.js：只切出 UniversalAutoPilot 类（紧邻 VehicleDynamics15DOF 之前），
   // 避开整个文件的 DOM/舞台顶层依赖。
@@ -355,7 +353,7 @@ function runChecks(webDir, ok, fail, opts) {
     `弯心达成率 ${(cl.trackRatio * 100).toFixed(0)}%、转向反转 ${cl.flips} 次、TV(k)比 ${tvRatio.toFixed(2)}x`);
 
   /* ── 8. 性能：最近点搜索须支持 hint 窗口 ────────────────────── */
-  const evalSrc = fs.readFileSync(path.join(webDir, 'js', '10-eval.js'), 'utf8');
+  const evalSrc = fs.readFileSync(path.join(webDir, 'js', '10a-track-paths.js'), 'utf8');
   ok(/_nearestIdx\s*\(x, y, hint, useRef\)/.test(evalSrc),
     'G22/性能: _nearestIdx(x, y, hint, useRef) 在位');
   ok(/this\._nearestIdx\(x, y, this\._hintRoad, false\)/.test(evalSrc),

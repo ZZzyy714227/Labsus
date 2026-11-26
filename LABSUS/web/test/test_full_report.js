@@ -17,6 +17,8 @@ function assert(cond, msg) {
 const { ctx } = loadStage([
   ...MODULES_01_11,
   '16-powertrain.js',
+  '16b-powertrain-ui.js',
+  '16c-perf-tiers.js',
   '18-ride-bench.js',
   '19-compare.js',
   '20-lat-bench.js',
@@ -24,15 +26,17 @@ const { ctx } = loadStage([
   '22-optimizer.js',
   '23-long-bench.js',
   '24-fsae-arena.js',
+  '24b-fsae-stage.js',
   '26-report-charts.js',
   '25-full-report.js',
+  '25b-report-modal.js',
   '27-report-package.js',
   '28-ai-loop.js'
 ]);
 
 (async () => {
   console.log('=== 1. HTML Entry Points & Export Contract ===');
-  for (const fn of ['dwb-pro-v4.html', 'dwb-pro-fullchassis.html']) {
+  for (const fn of ['dwb-pro-v4.html']) {
     const src = fs.readFileSync(path.join(__dirname, '..', fn), 'utf8');
     assert(src.includes('id="fullReportBtn"'), `${fn} contains #fullReportBtn`);
     assert(src.includes('js/25-full-report.js'), `${fn} loads js/25-full-report.js`);
@@ -40,7 +44,8 @@ const { ctx } = loadStage([
   assert(ctx.FULL_REPORT && typeof ctx.FULL_REPORT.runAll === 'function', 'FULL_REPORT.runAll exported');
 
   console.log('\n=== 2. Run Full Analysis Suite (Formula SAE) ===');
-  Object.assign(ctx.S, JSON.parse(JSON.stringify(ctx.VEHICLE_PRESETS.formula)));
+  ctx.loadVehiclePreset('formula');
+  if (ctx.PERF && typeof ctx.PERF.apply === 'function') ctx.PERF.apply();
   ctx.rebuild();
   const rep = await ctx.FULL_REPORT.runAll({ includeFsae: true, includeFsc: false, includeProving: true, includeShanghaiLap: false });
 

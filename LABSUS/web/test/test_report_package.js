@@ -129,6 +129,24 @@ assert(md.includes(A.hash), 'MD 带 hash（AI 必须回填 basedOn）');
 assert(md.includes('前磨地半径'), 'MD 含工程结论');
 assert(md.includes('前/后胎压') && md.includes('T5 · P5'), 'MD 含胎压与紧凑档位（不再塞整段 JSON）');
 
+/* ── G35（2026-11-24）回归：三个真实导出缺陷 ─────────────────────── */
+/* ① 真源 insights 是**纯字符串**（25-full-report.buildEngineeringInsights），
+      而本文件夹具给的是对象 → 旧渲染只认对象，真报告导出的结论区全是空壳。 */
+const repStr = JSON.parse(JSON.stringify(rep));
+repStr.insights = ['[几何/刚度红灯项 ×4] 后抗下蹲率=-15.5%', '[纵向制动] 后轮先抱死'];
+const mdS = PKG.markdown(repStr);
+assert(mdS.includes('后抗下蹲率=-15.5%'), 'MD 渲染字符串结论（真源形态，不再吞正文）');
+assert(!/^- \[info\] ：$/m.test(mdS), 'MD 不再出现空结论行「- [info] ：」');
+assert(PKG.html(repStr).includes('后抗下蹲率=-15.5%'), 'HTML 渲染字符串结论（真源形态）');
+/* ② 交给 AI 的每个 json 代码块都必须 JSON.parse 得动（旧 slice(0,4000) 会截成半截） */
+const blocks = md.split('```json\n').slice(1).map(s => s.split('\n```')[0]);
+assert(blocks.length >= 5, 'MD 含多个 json 块（' + blocks.length + '）');
+let badBlocks = 0;
+blocks.forEach(b => { try { JSON.parse(b); } catch (e) { badBlocks++; } });
+assert(badBlocks === 0, 'MD 的 json 块全部可解析（不可解析 = ' + badBlocks + '）');
+/* ③ 雷达图不能显示成「x: 0 点 · 序列 —」（数据在 axes/values） */
+assert(md.includes('轴: 3 点 · 值: 3 点'), 'MD 图表清单按 axes/values 描述雷达图');
+
 /* ── build 三件套一次返回 ── */
 const b = PKG.build(rep);
 assert(b.html && b.json && b.markdown && b.hash, 'build 返回三件套 + hash');

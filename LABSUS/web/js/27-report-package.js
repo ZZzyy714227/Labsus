@@ -19,8 +19,12 @@
     "hardpoints.*",
     "springs.*",
     "arb.*",
+    "heave3rd.*",
     "damperClicks.*",
     "tire.pressures.*",
+    "brake.*",
+    "aeroMap.*",
+    "differential.*",
     "mass.*"
   ];
 
@@ -31,10 +35,34 @@
        否则默认车（前簧 105 N/mm）自己都过不了校验。 */
     "springs.front.kSNmm": [15, 250],
     "springs.rear.kSNmm": [12, 250],
+    "springs.front.cRNsmm": [0.5, 40],
+    "springs.rear.cRNsmm": [0.5, 40],
     "arb.front.dMm": [0, 45],
     "arb.rear.dMm": [0, 45],
+    "heave3rd.front.kSNmm": [10, 400],
+    "heave3rd.rear.kSNmm": [10, 400],
+    "heave3rd.front.gapMm": [0, 25],
+    "heave3rd.rear.gapMm": [0, 25],
+    "heave3rd.front.mr": [0.2, 1.5],
+    "heave3rd.rear.mr": [0.2, 1.5],
     "damperClicks": [0, 11],
     "tire.pressures": [80, 260],
+    "brake.brkF": [0.45, 0.85],
+    "aeroMap.aeroF": [0, 8000],
+    "aeroMap.aeroBias": [0.25, 0.70],
+    "aeroMap.geStallMm": [0, 60],
+    "aeroMap.aeroRake0Mm": [-20, 40],
+    "aeroMap.aeroRakeClPer10mm": [-0.5, 1.5],
+    "aeroMap.aeroCopRakePer10mm": [-0.25, 0.25],
+    "aeroMap.aeroCopHeavePer10mm": [-0.25, 0.25],
+    "aeroMap.aeroCdClGain": [-0.5, 1.0],
+    "differential.bias": [1.0, 5.0],
+    "differential.lockNm": [0, 300],
+    "differential.centerLockNm": [0, 500],
+    "differential.front.bias": [1.0, 5.0],
+    "differential.front.lockNm": [0, 300],
+    "differential.rear.bias": [1.0, 5.0],
+    "differential.rear.lockNm": [0, 300],
     "mass.mTotalKg": [150, 1600],
     "mass.mSprungKg": [100, 1500],
     "mass.hcgMm": [200, 600],
@@ -94,8 +122,18 @@
         wbMm: v.wbMm,
         trackFrontMm: v.trackFrontMm,
         trackRearMm: v.trackRearMm,
+        arch: {
+          front: v.front && v.front.arch,
+          rear: v.rear && v.rear.arch
+        },
         mass: { mTotalKg: v.mTotalKg, mSprungKg: v.mSprungKg, hcgMm: v.hcgMm },
+        brake: { brkF: v.brkF },
         tire: v.front && v.front.tire ? Object.assign({}, v.front.tire) : null,
+        tireAxles: {
+          front: v.front && v.front.tire ? Object.assign({}, v.front.tire) : null,
+          rear: v.rear && v.rear.tire ? Object.assign({}, v.rear.tire) : null
+        },
+        compliance: v.compliance ? JSON.parse(JSON.stringify(v.compliance)) : null,
         pressures: v.pressures ? Object.assign({}, v.pressures) : null,
         springs: {
           front: { kSNmm: v.front && v.front.kSNmm, cRNsmm: v.front && v.front.cRNsmm },
@@ -105,6 +143,18 @@
           front: { dMm: v.front && v.front.arbMm },
           rear: { dMm: v.rear && v.rear.arbMm }
         },
+        heave3rd: {
+          front: v.front && v.front.heave3rd ? Object.assign({}, v.front.heave3rd) : null,
+          rear: v.rear && v.rear.heave3rd ? Object.assign({}, v.rear.heave3rd) : null
+        },
+        aeroMap: v.aeroMap ? Object.assign({}, v.aeroMap) : null,
+        differential: v.powertrain ? {
+          type: v.powertrain.diffType,
+          bias: v.powertrain.diffBias,
+          lockNm: v.powertrain.diffLockNm,
+          front: v.powertrain.diffF || null,
+          rear: v.powertrain.diffR || null
+        } : null,
         hardpoints: {
           front: v.front && v.front.hp ? v.front.hp : null,
           rear: v.rear && v.rear.hp ? v.rear.hp : null
@@ -164,6 +214,36 @@
     if (typeof v === "number") return isNum(v) ? (Math.abs(v) >= 1000 ? v.toFixed(0) : v.toFixed(Math.abs(v) < 10 ? 2 : 1)) : "—";
     if (typeof v === "object") return JSON.stringify(v).slice(0, 60);
     return esc(v);
+  }
+
+  /* G35（2026-11-24）：结论项归一。
+     真源 `25-full-report.buildEngineeringInsights()` 产出的是**纯字符串**
+     （"[几何/刚度红灯项 ×4] 后抗下蹲率=…"），而本文件最初按 `{severity, area, text}`
+     对象写渲染 —— 于是全量报告导出的 HTML/MD 里结论区全是空壳
+     （MD 表现为 5 行「- [info] ：」）。两种形态都接受，字符串不再被静默吞掉。 */
+  function insightOf(x) {
+    if (typeof x === "string") return { severity: "info", area: "", text: x };
+    const o = (x && typeof x === "object") ? x : {};
+    return { severity: o.severity || "info", area: o.area || "", text: o.text || "" };
+  }
+
+  /* G35（2026-11-24）：交给 AI 的 JSON 必须**合法**。
+     旧实现 `JSON.stringify(metrics, null, 1).slice(0, 4000)` 把 21 项 KPI 砍在半截：
+     实测 formula 预设的 kc.metrics 缩进后 5971 字符 → 导出 md 的第一个 json 代码块
+     JSON.parse 直接失败，且恰好砍掉 8 项（含两条阻尼比红灯）。先紧凑化，仍超长才
+     降级成「合法的最小提示块」——宁可少给数据，也不能给不可解析的数据。 */
+  const MD_JSON_MAX = 12000;
+  function jsonFence(obj, id) {
+    const pretty = JSON.stringify(obj, null, 1);
+    if (pretty.length <= MD_JSON_MAX) return pretty;
+    const compact = JSON.stringify(obj);
+    if (compact.length <= MD_JSON_MAX) return compact;
+    return JSON.stringify({
+      _truncated: true,
+      _chars: compact.length,
+      _note: "本节指标过大，完整数据见 analysis.json 的 sections[" + id + "].metrics",
+      keys: Object.keys(obj || {})
+    }, null, 1);
   }
 
   function renderChartPNG(spec) {
@@ -228,10 +308,11 @@
     /* 结论优先 */
     if (a.insights.length) {
       parts.push("<h2>工程结论与短板</h2>");
-      a.insights.forEach(x => {
+      a.insights.forEach(x0 => {
+        const x = insightOf(x0);
         const sev = x.severity === "bad" ? "bad" : (x.severity === "warn" ? "warn" : "info");
-        parts.push('<div class="insight"><span class="badge ' + sev + '">' + esc(x.severity || "info") + '</span>' +
-          esc(x.area || "") + ' · ' + esc(x.text || "") + '</div>');
+        parts.push('<div class="insight"><span class="badge ' + sev + '">' + esc(x.severity) + '</span>' +
+          (x.area ? esc(x.area) + ' · ' : '') + esc(x.text) + '</div>');
       });
     }
 
@@ -288,6 +369,17 @@
     if (a.setup.pressures) {
       L.push("| 前/后胎压 | " + fmtVal(a.setup.pressures.front) + " / " + fmtVal(a.setup.pressures.rear) + " kPa |");
     }
+    if (a.setup.compliance) {
+      const cp = a.setup.compliance;
+      L.push("| 柔顺转向 (前/后 °/kN) | " + fmtVal(cp.front && cp.front.steerDegPerKN) + " / " + fmtVal(cp.rear && cp.rear.steerDegPerKN) +
+        (cp.enabled ? " (启用)" : " (关)") + " |");
+    }
+    const trkSec = a.sections.find(s => s.id === "tracks");
+    const ts = trkSec && trkSec.metrics && trkSec.metrics.telemetrySummary;
+    if (ts) {
+      L.push("| 瞬态遥测分布 | ABS 前/后 " + fmtVal(ts.absPctF) + "%/" + fmtVal(ts.absPctR) + "% · 弯中不足/过度 " +
+        fmtVal(ts.understeerSharePct) + "%/" + fmtVal(ts.oversteerSharePct) + "% · 卸荷 " + fmtVal(ts.insideLiftPct) + "% |");
+    }
     L.push("");
 
     L.push("## 2. 分析结果");
@@ -298,16 +390,20 @@
       if (sec.metrics) {
         L.push("");
         L.push("```json");
-        L.push(JSON.stringify(sec.metrics, null, 1).slice(0, 4000));
+        L.push(jsonFence(sec.metrics, sec.id));
         L.push("```");
       }
       if (sec.charts && sec.charts.length) {
         L.push("");
         L.push("图表（数据数组在 `analysis.json` 的 `sections[" + sec.id + "].charts`）：");
         sec.charts.forEach(c => {
-          L.push("- `" + c.id + "` · " + c.title + (c.unit ? " · " + c.unit : "") +
-            " · x: " + ((c.data && c.data.x) || []).length + " 点 · 序列 " +
-            (((c.data && c.data.series) || []).map(s => s.name).join("/") || "—"));
+          /* 雷达图的数据在 axes/values，不在 data.x/series（旧写法让它显示成
+             「x: 0 点 · 序列 —」，看起来像空图）。按类型分别报尺寸。 */
+          const shape = c.type === "radar"
+            ? "轴: " + ((c.axes || []).length) + " 点 · 值: " + ((c.values || []).length) + " 点"
+            : "x: " + (((c.data && c.data.x) || []).length) + " 点 · 序列 " +
+              ((((c.data && c.data.series) || []).map(s => s.name).join("/")) || "—");
+          L.push("- `" + c.id + "` · " + c.title + (c.unit ? " · " + c.unit : "") + " · " + shape);
         });
       }
     });
@@ -315,7 +411,10 @@
     L.push("");
     L.push("## 3. 工程结论（软件已高亮）");
     L.push("");
-    (a.insights || []).forEach(x => L.push("- [" + (x.severity || "info") + "] " + (x.area || "") + "：" + (x.text || "")));
+    (a.insights || []).forEach(x0 => {
+      const x = insightOf(x0);
+      L.push("- [" + x.severity + "] " + (x.area ? x.area + "：" : "") + x.text);
+    });
     if (!a.insights || !a.insights.length) L.push("- （无自动结论）");
 
     L.push("");
@@ -352,7 +451,8 @@
     }, null, 2));
     L.push("```");
     L.push("");
-    L.push("规则：每条 change 的 `path` 必须在白名单内、`value` 在边界内；");
+    L.push("规则：每条 change 的 `path` 必须在白名单内、`value` 在边界内；`direct` 架构禁止启用 `heave3rd.*.enabled=true`；");
+    L.push("可选提供 `objectives: [{ axis: \"front\", boundMm: 12, variables: [\"RACK_Z\", \"TRO_Z\", \"k_s_front\", \"arb_d_rear\", \"brk_f\"], target: { bs: 0, rcH: 35, cg: -0.9, tlltd: 52 } }]` 由本地/后端优化器耦合寻优并生成变更；");
     L.push("不确定的项不要写；如果当前设定已足够好，返回 `changes: []` 并说明。");
     return L.join("\n");
   }

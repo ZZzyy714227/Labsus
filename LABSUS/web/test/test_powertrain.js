@@ -94,7 +94,7 @@ sb.window = sb; sb.globalThis = sb; sb.self = sb;
 const ctx = vm.createContext(sb);
 const T = code => vm.runInContext(code, ctx);
 
-for (const f of ["01-core.js", "02-presets.js", "16-powertrain.js"]) {
+for (const f of ["01-core.js", "02-presets.js", "16-powertrain.js", "16b-powertrain-ui.js"]) {
   vm.runInContext(fs.readFileSync(path.join(__dirname, "../js", f), "utf8"), ctx);
 }
 
@@ -865,10 +865,10 @@ T("POWERTRAIN.setSpec(POWERTRAIN.defaultSpec());");
    必须只用 moveTo/lineTo/stroke/fillText 一类桩内 API。 */
 console.log("=== 7. G31-P8 Powertrain Lab: Presets / Modal / Curve / Persistence / Select ===");
 
-/* ── 7.1 六条内置预设全部通过 validate 且可落地 ── */
+/* ── 7.1 十条内置预设全部通过 validate 且可落地 ── */
 assert(T("typeof POWERTRAIN_PRESETS !== 'undefined'"), "7.1 POWERTRAIN_PRESETS 已定义");
 const ptNames = T("Object.keys(POWERTRAIN_PRESETS)");
-assert(ptNames.length === 6, `7.1 内置预设 6 条（实际 ${ptNames.length}）`);
+assert(ptNames.length === 10, `7.1 内置预设 10 条（实际 ${ptNames.length}）`);
 for (const n of ptNames) {
   const v = T(`POWERTRAIN.validate(POWERTRAIN_PRESETS[${JSON.stringify(n)}])`);
   assert(v.ok === true, `7.1 预设「${n}」validate ok${v.ok ? "" : " → " + v.errors.join(",")}`);
@@ -1273,7 +1273,8 @@ T("POWERTRAIN.customs = {}; POWERTRAIN.persistCustoms();");
 /* ── 7.14 G31-P8 审查修复：I-2 canvas 拖拽标注（G31-P9 已落地，翻转为“已实现”钉子） ── */
 console.log("=== 7.14 G31-P8 Review: I-2 drag annotation ===");
 // 验证源码中拖拽已实现（原 TODO(G31-P9) 已被落地注释取代）
-const ptSrc = fs.readFileSync(path.join(__dirname, "../js/16-powertrain.js"), "utf8");
+const ptSrc = ["../js/16-powertrain.js", "../js/16b-powertrain-ui.js"]
+  .map(f => fs.readFileSync(path.join(__dirname, f), "utf8")).join("\n");
 assert(ptSrc.indexOf("TODO(G31-P9)") < 0, "I-2 TODO(G31-P9) 已移除（拖拽已实现）");
 assert(ptSrc.indexOf("canvas 拖拽控制点编辑") >= 0, "I-2 拖拽实现注释含中文说明");
 assert(ptSrc.indexOf("_curveDragMove") >= 0 && ptSrc.indexOf("_curveDragEnd") >= 0,
@@ -2002,7 +2003,8 @@ T("POWERTRAIN.setSpec(POWERTRAIN.defaultSpec());");
 
 // ── 12.2 三处「未标定」标注守卫：② 预设字段注释 + ① 面板 UI 渲染（③ 说明给 Lead 写进 DEVLOG）──
 {
-  const pSrc12 = fs.readFileSync(path.join(__dirname, "..", "js", "16-powertrain.js"), "utf8");
+  const pSrc12 = ["../js/16-powertrain.js", "../js/16b-powertrain-ui.js"]
+    .map(f => fs.readFileSync(path.join(__dirname, f), "utf8")).join("\n");
   const nMark12 = (pSrc12.match(/未标定/g) || []).length;
   assert(nMark12 >= 2, `12.2 ② 源码含 ≥2 处「未标定」标注（实得 ${nMark12} 处）`);
   assert(/TBR 1\.6 落在文献区间 1\.4~2\.0/.test(pSrc12),

@@ -25,7 +25,9 @@ const jsDir = path.join(webDir, 'js');
 
 /* ── 白名单 ─────────────────────────────────────────────────────────── */
 const OPTIONAL_FLAGS = new Set([
-  'carEnvelope', 'tireMuFromParams', 'complianceSteer', 'rollInertia', 'pitchInertia',
+  'carEnvelope', 'tireMuFromParams', 'complianceSteer', 'longCompliance', 'camberCompliance',
+  'rollInertia', 'pitchInertia',
+  'geomReaction', 'absEnabled',
   'tireRelax', 'yawDampK', 'pitchDampK', 'rollDampK', 'wheelDof', 'wallCollision',
   'legacyPitchInertia', 'road', 'roadCls', 'roadOn', 'kerbOn', 'show',
 ]);

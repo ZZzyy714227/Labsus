@@ -5,8 +5,9 @@
  *   2. 气动项：下压力随 v² 增长 ⇒ 横向/制动极限随速度上升（gt3 有翼）
  *   3. 剖面不变量：v_max 不超过横向极限（含气动增益）
  *   4. 确定性：同样配置两次构建，v_max 逐点一致（**没有逐圈学习**）
- *   5. opt-in：`S.carEnvelope` 未开时 capabilityMode='legacy'（逐位不变）
+ *   5. 开关语义：默认开启（undefined→car），显式 `false` 才回退 legacy 且逐位不变
  *   6. 几何/刚度变化会改变剖面（P29 病根的直接回归网）
+ *   7. 能力缓存指纹包含硬点几何（2026-11-26 P1 修复：改 A 臂必须触发重测）
  *
  * 单独跑：node web/test/test_car_capability.js
  */
@@ -103,6 +104,10 @@ assert(maxDiff === 0, `两次构建 v_max 逐点一致（最大差 ${maxDiff}）
 
 /* ── 5. opt-in 边界 ─────────────────────────────────────── */
 console.log('=== 5. opt-in 边界 ===');
+delete ctx.S.carEnvelope;
+const PDefault = mkPath();
+assert(PDefault.capabilityMode === 'car',
+  '未显式设置 carEnvelope 时默认开启（旧注释曾误写"默认关闭"；2026-11-26 锁定语义）');
 ctx.S.carEnvelope = false;
 const P3 = mkPath();
 assert(P3.capabilityMode === 'legacy', `关闭时 capabilityMode = ${P3.capabilityMode}（回退旧常数）`);
@@ -130,6 +135,23 @@ assert(relChange > 0.05,
 ctx.S.front.kS /= 0.6;
 ctx.S.rear.kS /= 0.6;
 ctx.S.carEnvelope = false;
+
+/* ── 7. 能力缓存指纹包含硬点几何（2026-11-26 P1 修复）───── */
+console.log('=== 7. 能力缓存指纹 ===');
+ctx.loadVehiclePreset('formula');
+CC.invalidate();
+const key0 = CC._cfgKey();
+const hpF = ctx.S.front && ctx.S.front.hp;
+assert(!!(hpF && Array.isArray(hpF.LBJ)), '前轴硬点表可读（LBJ 为数组）');
+if (hpF && Array.isArray(hpF.LBJ)) {
+  const x0 = hpF.LBJ[0];
+  hpF.LBJ[0] = x0 + 6.0;                       // 前下球头外移 6 mm
+  const key1 = CC._cfgKey();
+  hpF.LBJ[0] = x0;
+  assert(key0 !== key1,
+    '硬点几何变化会改变能力缓存指纹（改 A 臂后包络必须重测，不能沿用旧测值）');
+  assert(CC._cfgKey() === key0, '硬点改回原值后指纹复原（无状态泄漏）');
+}
 
 console.log(`\n========================================`);
 if (failures.length) {

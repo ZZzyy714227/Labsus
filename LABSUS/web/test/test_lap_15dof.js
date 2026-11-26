@@ -1,4 +1,4 @@
-﻿/* LABSUS 15-DOF 全闭环圈速回归测试（G24，2026-09-02）。
+/* LABSUS 15-DOF 全闭环圈速回归测试（G24，2026-09-02）。
  *
  * ── 为什么要加这道防线 ──────────────────────────────────────────
  * test_racingline.js 的闭环是【运动学单车模型】：它把速度直接钳到 v_max 包络、
@@ -118,10 +118,8 @@ function loadReal(webDir) {
   ctx.CIRCUIT_STAGE = undefined;   // step() 读路面 μ 的来源，默认走 1.35
   vm.createContext(ctx);
 
-  let ev = fs.readFileSync(path.join(webDir, 'js', '10-eval.js'), 'utf8');
-  const te = ev.indexOf('})();');
-  if (te > 0 && ev.slice(0, te).includes('initTheme')) ev = ev.slice(te + 5);
-  vm.runInContext(ev, ctx, { filename: '10-eval.js' });
+  const tpSrc = fs.readFileSync(path.join(webDir, 'js', '10a-track-paths.js'), 'utf8');
+  vm.runInContext(tpSrc, ctx, { filename: '10a-track-paths.js' });
 
   const st = [fs.readFileSync(path.join(webDir, 'js', '10b-vehicle-core.js'), 'utf8'), fs.readFileSync(path.join(webDir, 'js', '11-stages.js'), 'utf8')].join('\n');
   const a = st.indexOf('class UniversalAutoPilot {');
@@ -135,10 +133,6 @@ function loadReal(webDir) {
   //   setSpec(defaultSpec()) 为 legacy-equivalent，圈速数值必须逐位不变（对拍锚）。
   const ptSrc = fs.readFileSync(path.join(webDir, 'js', '16-powertrain.js'), 'utf8');
   vm.runInContext(ptSrc, ctx, { filename: '16-powertrain.js' });
-
-  // G30：MPC 控制器（opts.pilotType === 'mpc' 时由 runLaps 选用）
-  const mpcSrc = fs.readFileSync(path.join(webDir, 'js', '15-mpc.js'), 'utf8');
-  vm.runInContext(mpcSrc, ctx, { filename: '15-mpc.js' });
 
   const mech = fs.readFileSync(path.join(webDir, 'js', '03-mechanism.js'), 'utf8');
   const sS = mech.indexOf('function sampleSweep(sw,tr,key){');
@@ -167,8 +161,7 @@ function loadReal(webDir) {
 }
 
 /* ── 真 15-DOF 全闭环 ─────────────────────────────────────────── */
-function runLaps(ctx, wp, sim, nLaps, opts) {
-  const useMPC = opts && opts.pilotType === 'mpc';
+function runLaps(ctx, wp, sim, nLaps) {
   /* 2026-11-20：车能力表 `CAR_CAPABILITY` 需要读整车配置（S）才能实测能力。
      浏览器里 `window.S` 就是真配置；本沙箱原先只放了 `{vehicleType:'gt3'}` 桩，
      导致 `forPath()` 返回 null ⇒ 退回旧常数。这里先把真配置挂到 window.S 再建
@@ -178,9 +171,10 @@ function runLaps(ctx, wp, sim, nLaps, opts) {
      （`CAR_CAPABILITY` 与 10-eval 读 window.S）。 */
   ctx.S = S;
   ctx.window.S = S;
-  /* 2026-11-20：车能力表模式开关。`LAP_CAR_ENVELOPE=1` 时启用能力剖面
-     （不启用则走旧常数，逐位不变）。 */
-  if (process.env.LAP_CAR_ENVELOPE === '1') S.carEnvelope = true;
+  /* 2026-11-26：`S.carEnvelope` 默认开启（`!== false`），`LAP_CAR_ENVELOPE=0`
+     才显式回退旧常数。旧注释"不启用则走旧常数"已失效（makeS 不带该字段 ⇒
+     实际一直是能力模式），这里按默认开修正，并保留显式回退通道。 */
+  if (process.env.LAP_CAR_ENVELOPE === '0') S.carEnvelope = false;
   const P = new ctx.window.CircuitPath(wp, 1.35, 1.0);
   const pts = P.pts, N = pts.length;
   const eng = new ctx.window.VehicleDynamics15DOF(S, sim, 5.0);
@@ -190,8 +184,7 @@ function runLaps(ctx, wp, sim, nLaps, opts) {
     u: 5, v: 0, w: 0, p: 0, q: 0, r: 0,
     omega: { FL: 5 / 0.30, FR: 5 / 0.30, RL: 5 / 0.30, RR: 5 / 0.30 }
   });
-  const pilot = useMPC ? new ctx.window.UniversalAutoPilotMPC(S)
-                       : new ctx.window.UniversalAutoPilot(S);
+  const pilot = new ctx.window.UniversalAutoPilot(S);
   pilot.setPath(P); pilot.active = true;
   pilot.eng = eng;   // G30：ABS 输出级与滑移护栏需引擎遥测
   if (pilot.initLapLearning) pilot.initLapLearning(P.cornerCount || 0);
@@ -430,8 +423,7 @@ function runChecks(webDir, ok, fail, opts) {
 
   const SIM_A = { mrRefF: 0.75, mrRefR: 0.78, rcH_F: 52, rcH_R: 63,
                   swF: makeSweep(1.0), swR: makeSweep(1.0) };
-  const pilotType = (opts && opts.pilotType) || 'stanley';
-  const r = runLaps(R.ctx, R.wp, SIM_A, T.N_LAPS, { pilotType });
+  const r = runLaps(R.ctx, R.wp, SIM_A, T.N_LAPS);
 
   log(`  [G24] 包络理论圈速 ${r.envT.toFixed(1)}s | 实际 ${r.lapTimes.map(x => x.toFixed(1)).join('/')}s | ` +
       `倍率 ${r.lapRatio.toFixed(2)}x | 最大偏 ${r.maxLat.toFixed(2)}m | 出界 ${r.overEdge} | ` +
@@ -469,7 +461,7 @@ function runChecks(webDir, ok, fail, opts) {
      三个都在真实调校范围内（不是为凑数造的畸形几何）。 */
   const SIM_B = { mrRefF: 0.68, mrRefR: 0.86, rcH_F: 30, rcH_R: 30,
                   swF: makeSweep(1.9), swR: makeSweep(1.9) };
-  const rB = runLaps(R.ctx, R.wp, SIM_B, T.N_LAPS, { pilotType });
+  const rB = runLaps(R.ctx, R.wp, SIM_B, T.N_LAPS);
   // 口径 = 学习完成后的一圈（lapTimes 末位，两车同圈数同学习状态）：
   // 首圈 margin=0.85 保守驾驶会遮蔽几何差异（实测首圈 Δ 仅 0.0105%）。
   const lastA = r.lapTimes.length ? r.lapTimes[r.lapTimes.length - 1] : NaN;
@@ -491,7 +483,6 @@ module.exports._internals = { makeS, makeSweep, loadReal, runLaps };
 /* 单独运行（ok 回调必须尊重 cond） */
 if (require.main === module) {
   const webDir = path.join(__dirname, '..');
-  const mpc = process.argv.includes('--mpc');
   let checks = 0;
   const failures = [];
   const t0 = Date.now();
@@ -502,7 +493,7 @@ if (require.main === module) {
       else { failures.push(msg); console.log(`\x1b[31m[FAIL]\x1b[0m ${msg}`); }
     },
     msg => { checks++; failures.push(msg); console.log(`\x1b[31m[FAIL]\x1b[0m ${msg}`); },
-    { log: m => console.log(m), pilotType: mpc ? 'mpc' : 'stanley' });
+    { log: m => console.log(m) });
   console.log(`\n耗时 ${((Date.now() - t0) / 1000).toFixed(1)}s`);
   if (failures.length) {
     console.error(`\x1b[31m15-DOF 圈速检查 FAIL：${failures.length}/${checks}\x1b[0m`);

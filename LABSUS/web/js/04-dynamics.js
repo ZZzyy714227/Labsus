@@ -147,7 +147,8 @@ function stepDyn(M,dt,rack,tSim,axis){
     const trNow=M.n[iW].p[2]-M.n[iW].p0[2];
     const swAx=axis==="front"?SIM.swF:SIM.swR;
     const mrInst=Math.max(0.05,(swAx&&typeof sampleSweep==="function"?sampleSweep(swAx,trNow,"mr"):null)||(axis==="front"?SIM.mrRefF:SIM.mrRefR)||0.7);
-    M.n[iW].f[2]-=F*mrInst;
+    const f3=typeof heave3rdForceN==="function"?heave3rdForceN(state,trNow/1000,trNow/1000,M.n[iW].v[2]/1000,M.n[iW].v[2]/1000):0;
+    M.n[iW].f[2]-=F*mrInst+f3*FS;
     Fs=Fk; Fd=Fc;
 
     const tr=M.n[iW].p[2]-z0;
@@ -238,6 +239,26 @@ function refreshDerived(full){
     }
     if(S.rear.compSteerDegPerKN==null||S.rear.compSteerDegPerKN===SIM._lastCompR){
       S.rear.compSteerDegPerKN=SIM.compSteerR; SIM._lastCompR=SIM.compSteerR;
+    }
+  }
+  if(typeof deriveComplianceLongSteer==="function"){
+    SIM.longCompToeF=deriveComplianceLongSteer("front");
+    SIM.longCompToeR=deriveComplianceLongSteer("rear");
+    if(S.front.longCompToeDegPerKN==null||S.front.longCompToeDegPerKN===SIM._lastLongCompF){
+      S.front.longCompToeDegPerKN=SIM.longCompToeF; SIM._lastLongCompF=SIM.longCompToeF;
+    }
+    if(S.rear.longCompToeDegPerKN==null||S.rear.longCompToeDegPerKN===SIM._lastLongCompR){
+      S.rear.longCompToeDegPerKN=SIM.longCompToeR; SIM._lastLongCompR=SIM.longCompToeR;
+    }
+  }
+  if(typeof deriveComplianceCamber==="function"){
+    SIM.camberCompF=deriveComplianceCamber("front");
+    SIM.camberCompR=deriveComplianceCamber("rear");
+    if(S.front.camberCompDegPerKN==null||S.front.camberCompDegPerKN===SIM._lastCamCompF){
+      S.front.camberCompDegPerKN=SIM.camberCompF; SIM._lastCamCompF=SIM.camberCompF;
+    }
+    if(S.rear.camberCompDegPerKN==null||S.rear.camberCompDegPerKN===SIM._lastCamCompR){
+      S.rear.camberCompDegPerKN=SIM.camberCompR; SIM._lastCamCompR=SIM.camberCompR;
     }
   }
   if(typeof evalAckermannPct==="function") S.ackermann=evalAckermannPct();

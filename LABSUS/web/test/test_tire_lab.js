@@ -94,8 +94,9 @@ const ctx = vm.createContext(sb);
 const T = code => vm.runInContext(code, ctx);
 
 for (const f of ["01-core.js", "02-presets.js", "03-mechanism.js", "04-dynamics.js",
-  "05-scene3d.js", "06-ui-panels.js", "07-plots.js", "08-interact.js",
-  "09-track.js", "10-eval.js", "10b-vehicle-core.js", "11-stages.js", "14-tire-lab.js"]) {
+  "05-scene3d.js", "05a-viewport2d.js", "06-ui-panels.js", "06b-engine-client.js", "06c-analysis-panels.js",
+  "07-plots.js", "08-interact.js", "09-track.js", "09b-track-stage.js",
+  "10-eval.js", "10a-track-paths.js", "10b-vehicle-core.js", "11-stages.js", "11b-slope-render.js", "11b-stage-slope.js", "14-tire-lab.js"]) {
   vm.runInContext(fs.readFileSync(path.join(__dirname, "../js", f), "utf8"), ctx);
 }
 

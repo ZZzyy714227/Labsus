@@ -23,7 +23,8 @@ function assert(cond, msg) {
 const note = (m) => console.log('   ··  ' + m);
 
 const webDir = path.join(__dirname, '..');
-const ptSrc = fs.readFileSync(path.join(webDir, 'js', '16-powertrain.js'), 'utf8');
+const ptSrc = ['16-powertrain.js', '16b-powertrain-ui.js', '16c-perf-tiers.js']
+  .map(f => fs.readFileSync(path.join(webDir, 'js', f), 'utf8')).join('\n');
 
 /* ── 桩 DOM（与 test_lap_15dof 一致的"无头"语义：getElementById 恒 null）── */
 const _n = () => {};
@@ -203,7 +204,7 @@ console.log('=== ⑦ 真模块集成（无头）：档位 ↔ 轮胎工坊/动�
   c2.SIM = {};
   vm.createContext(c2);
   let loadErr = null;
-  for (const f of ['01-core.js', '14-tire-lab.js', '16-powertrain.js']) {
+  for (const f of ['01-core.js', '14-tire-lab.js', '16-powertrain.js', '16b-powertrain-ui.js', '16c-perf-tiers.js']) {
     try { vm.runInContext(fs.readFileSync(path.join(webDir, 'js', f), 'utf8'), c2, { filename: f }); }
     catch (e) { loadErr = f + ': ' + e.message; break; }
   }

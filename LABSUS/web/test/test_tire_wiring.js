@@ -252,7 +252,7 @@ function runChecks(webDir, ok, fail, opts) {
   // ★ 源码级断言必须针对【代码】而非散文：第一版用 /0\.18\s*-\s*tcsLvl\s*\*\s*0\.025/
   //   结果匹配到了新代码里【解释旧行为的那句注释】，造成假失败。改为匹配真正的
   //   判定式（`Math.abs(kappa) > (0.18`）与新阈值赋值式。
-  ok(/kappaLimit\s*=\s*tpStep\.kappaPeak\s*\*/.test(stagesSrc),
+  ok(/kappaLimit\s*=\s*(?:tpStep|tpW)\.kappaPeak\s*\*/.test(stagesSrc),
     'G23-P1b/10: TCS 阈值已改为 kappaLimit = tpStep.kappaPeak × 系数');
   ok(!/Math\.abs\(kappa\)\s*>\s*\(?\s*0\.18/.test(stagesSrc),
     'G23-P1b/10: 旧硬编码判定式 Math.abs(kappa) > (0.18 - tcsLvl*0.025) 已从代码中移除');

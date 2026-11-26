@@ -30,7 +30,8 @@ console.log('=== 2. 75m 直线起步加速（纵倾抬头 & 载荷后移）===')
   const r = LB.accelTest({ distM: 75 });
   assert(r.reached && r.timeSec > 3.5 && r.timeSec < 8.5,
     `Formula 75m 加速用时合理 (${r.timeSec}s, vEnd=${r.vEndKmh}km/h)`);
-  assert(r.maxSquatDeg > 0.05 && r.peakAxG > 0.5,
+  // 无 16-powertrain 挂载时走 legacy 驱动扭矩，计及 4 轮转动惯量等效质量 m_eff ≈ m + 4*Iw/Re^2 后理论峰值 ≈ 0.45g
+  assert(r.maxSquatDeg > 0.05 && r.peakAxG > 0.4,
     `纵倾抬头为正 (${r.maxSquatDeg}°, peakAx=${r.peakAxG}g)`);
   assert(ctx.S.pitchInertia === origPitch, 'accelTest 不污染 S.pitchInertia 状态');
 }

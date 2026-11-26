@@ -59,6 +59,11 @@ class UniversalAutoPilot {
     this.cornerMargins = {};
     this.cornerLock = {};
     this.cornerDirty = {};
+    this.aggressiveness = null;
+    this._longMode = "WOT";
+    this._brkObsGain = 0.98;
+    this._latObsGain = 1.00;
+    this._airTime = 0;
     this.Scfg = S_config; // P2a：DRS 速度阈值等 qs 标定由 pilot 回读整车配置
   }
 
@@ -96,35 +101,217 @@ class UniversalAutoPilot {
     this.last_steer = 0;
     this.last_throttle = 0;
     this.last_brake = 0;
+    this._longMode = "WOT";
+    this._brkObsGain = 0.98;
+    this._latObsGain = 1.00;
+    this._airTime = 0;
+  }
+
+  _inferDriverMode() {
+    const p = this.path;
+    if (!p) return "target_speed";
+    if (p.driverMode) return p.driverMode;
+    if (p.scenario === "accel_brake") return "drag_stop";
+    const ev = p.eventType;
+    if (ev === "autocross" || ev === "trail_brake" || ev === "chaos" || ev === "accel") return "race";
+    if (ev === "skidpad" || ev === "dlc" || ev === "slalom" || p.scenario) return "target_speed";
+    if (Array.isArray(p.pts) && p.pts.length > 50 && (p.capabilityMode === "car" || p.capabilityMode === "legacy")) return "race";
+    return "target_speed";
+  }
+
+  _getAggressiveness() {
+    let ag = (typeof this.aggressiveness === "number" && isFinite(this.aggressiveness))
+      ? this.aggressiveness
+      : ((this.path && typeof this.path.aggressiveness === "number" && isFinite(this.path.aggressiveness))
+        ? this.path.aggressiveness : 0.85);
+    return Math.max(0.55, Math.min(1.15, ag));
+  }
+
+  _getCapabilities(u) {
+    const p = this.path || {};
+    const capFn = p.capabilityFn || null;
+    const capObj = p.capability || null;
+    const mu = (typeof p.mu === "number" && isFinite(p.mu)) ? p.mu : 1.25;
+    const latFn = (capFn && typeof capFn.lateral === "function")
+      ? (v) => capFn.lateral(v)
+      : (v) => (capObj && typeof capObj.lateral === "function" ? capObj.lateral(v) : Math.max(5.0, mu * 9.81 * 0.95));
+    const brkFn = (capFn && typeof capFn.brake === "function")
+      ? (v) => capFn.brake(v)
+      : (v) => (capObj && typeof capObj.brake === "function" ? capObj.brake(v) : Math.max(6.5, mu * 9.81 * 0.96 + 0.0008 * v * v));
+    const aLatRaw = Math.max(4.5, latFn(u));
+    const muRefScale = Math.min(1.02, Math.max(0.55, mu / 1.35));
+    const aLatNow = (capFn && !(this.Scfg && this.Scfg.tireMuFromParams === true)) ? (aLatRaw * muRefScale) : aLatRaw;
+    const aBrkPure = Math.max(4.5, brkFn(u) * ((capFn && !(this.Scfg && this.Scfg.tireMuFromParams === true)) ? Math.sqrt(muRefScale) : 1.0));
+    return { capFn, mu, latFn, brkFn, aLatNow, aBrkPure, muRefScale };
+  }
+
+  /* ⚠ 2026-11-26 复核：曾改用轮胎模型自己的 `tp.alphaPeak = atan(sPeak/By)`，
+     缺省胎下两者都是 8.25°（逐位不变），但 FSAE 湿滑工况的胎配方不同 ⇒
+     护栏中心漂移、`test_fsae_arena` 湿滑多撞 1 个桶（74→73）。按"未经重基线
+     不得改已验证行为"的规矩回退，保留 2.88/By 的固定标定；该差异登记为已知
+     简化（见 MODEL_SCOPE），换胎配方导致护栏中心偏差属可接受风险。 */
+  _getTirePeakSlipDeg() {
+    let By = 20.0;
+    if (this.eng && typeof this.eng.resolveTireParams === "function") {
+      const tp = this.eng.resolveTireParams("front");
+      if (tp && typeof tp.By === "number" && isFinite(tp.By) && tp.By > 1.0) By = tp.By;
+    }
+    const peakRad = Math.max(0.10, Math.min(0.24, 2.88 / Math.max(6.0, By)));
+    return peakRad * (180.0 / Math.PI);
+  }
+
+  /** Scan racing-line horizon for true threshold braking point & combined-grip braking demand. */
+  _scanBrakingDemand(target, u, caps, aggr, latUtilNow) {
+    const p = this.path;
+    const pts = p && p.pts;
+    const closed = !(p && p.closed === false);
+    /* 2026-11-26（P1 清理）：删除 `capMarginLow/High` 覆盖通道——全仓无写入者
+       （只有这里读），是死代码；逐弯余量 `cornerMargins` 是唯一有效来源。 */
+    const calcM = (cid) => {
+      if (cid >= 0 && this.cornerMargins[cid] !== undefined) {
+        // Scale G21 per-corner confidence gently without choking apex pace
+        return Math.min(1.03, Math.max(0.88, 0.94 + 0.08 * (this.cornerMargins[cid] - 0.88) / 0.12));
+      }
+      return 1.0;
+    };
+
+    const obsScale = Math.max(0.72, Math.min(1.05, this._brkObsGain || 0.98));
+    const aggrBrakeBoost = 0.96 + 0.06 * ((aggr - 0.75) / 0.30);
+    const brkEff = caps.aBrkPure * obsScale * Math.max(0.90, Math.min(1.04, aggrBrakeBoost));
+
+    if (!pts || pts.length < 10 || typeof target.idx !== "number" || u <= 3.0) {
+      const _vLoc0 = (typeof target.targetSpeed === "number" && isFinite(target.targetSpeed)) ? target.targetSpeed : 20;
+      return { ratioComb: 0, ratioPure: 0, minAllow: _vLoc0, sMinAllow: 999, vLocalAllow: _vLoc0, isPlateauCeil: false };
+    }
+
+    const N = pts.length;
+    const _isChaosP = !!(p && p.eventType === "chaos");
+    const _latFloorP = _isChaosP ? 0.65 : 0.80;
+    const _vLocRaw = (typeof target.targetSpeed === "number" && isFinite(target.targetSpeed)) ? target.targetSpeed : 20;
+    const _locK = Math.abs(target.targetCurvature || 0);
+    const _latCornerMult = Math.sqrt(Math.max(_latFloorP, Math.min(1.01, this._latObsGain || 1.00)));
+    const vLocalAllow = _vLocRaw * calcM(typeof target.cornerId === "number" ? target.cornerId : -1) * (_locK > 0.005 ? _latCornerMult : 1.0);
+    const dScan = Math.max(55.0, (u * u) / (2.0 * Math.max(3.5, brkEff * 0.55)) + 45.0);
+    const reactDist = u * 0.050; // ~50 ms crisp human pedal transition + hydraulic ramp
+
+    if (!p._cumRefS || p._cumRefS.length !== N || p._cumRefClosed !== closed) {
+      const cs = new Float64Array(N);
+      let px = pts[0].refX !== undefined ? pts[0].refX : pts[0].x;
+      let py = pts[0].refY !== undefined ? pts[0].refY : pts[0].y;
+      for (let i = 1; i < N; i++) {
+        const qx = pts[i].refX !== undefined ? pts[i].refX : pts[i].x;
+        const qy = pts[i].refY !== undefined ? pts[i].refY : pts[i].y;
+        cs[i] = cs[i - 1] + Math.hypot(qx - px, qy - py);
+        px = qx; py = qy;
+      }
+      const closeSeg = closed ? Math.hypot((pts[0].refX !== undefined ? pts[0].refX : pts[0].x) - px,
+                                           (pts[0].refY !== undefined ? pts[0].refY : pts[0].y) - py) : 0;
+      p._cumRefS = cs;
+      p._totalRefLen = cs[N - 1] + closeSeg;
+      p._cumRefClosed = closed;
+      p._avgDs = p._totalRefLen / N;   // 2026-11-26：高速视距按真实点距换算用
+    }
+    const cumS = p._cumRefS;
+    const totalRefLen = p._totalRefLen;
+    const s0 = cumS[target.idx] || 0;
+
+    let ratioComb = 0;
+    let ratioPure = 0;
+    let minAllow = vLocalAllow;
+    let sMinAllow = 999;
+    let prevQV = _vLocRaw;
+    let vMaxWindow = _vLocRaw;
+    let kPeakAlong = Math.abs(target.targetCurvature || 0);
+    const aggrB = Math.max(0.90, Math.min(1.04, aggrBrakeBoost));
+    /* 2026-11-26（P1 复核结论）：这里不是"重复乘 μ"。
+       `_getCapabilities` 的 `aLatNow/aBrkPure` 在 `tireMuFromParams===true` 时
+       已按绝对胎参数计算；扫描层用的是**参考路面 μ=1.35 的规划保守系数**
+       （旧实现借 `caps.muRefScale` 表达 = mu/1.35 夹 [0.55,1.02]）。两者用途
+       不同，不是同一因子二次缩放。这里显式命名 `muPlanRef` 并注明：数值与
+       2026-11-26 之前逐位一致，本次回归不改变行为。 */
+    const muPlanRef = caps.muRefScale;
+    const muB = caps.capFn ? Math.sqrt(muPlanRef) : 1.0;
+    const muL = caps.capFn ? muPlanRef : 1.0;
+    const latObs = Math.max(_isChaosP ? 0.65 : 0.78, Math.min(1.02, this._latObsGain || 1.00));
+
+    /* 2026-11-26（P0 视距修复，高速专用）：视距上限不再固定 280 点，但只在
+       u>55 m/s（~198 km/h）时按"真实制动距离/真实点距"换算放宽——中低速下
+       280 点的覆盖距离（≈280×点距）已大于制动距离，保持原行为逐位不变，
+       避免改变 FSAE/绕桩等密集点距赛道的既有标定（实测：无条件放宽会让
+       FSAE 湿滑多撞 1 个桶）。
+       旧实现在高速段 dScan 已超过 280 点×点距，"能看多远"由点数上限而非
+       物理制动距离决定（GT3 364 km/h 恰好压在边界）。 */
+    const _avgDs = (typeof p._avgDs === "number" && p._avgDs > 0.3) ? p._avgDs : 2.0;
+    const maxScanPts = (u > 55.0)
+      ? Math.min(closed ? N - 2 : N - target.idx - 1,
+                 Math.ceil(dScan / _avgDs) + 8)
+      : 280;
+    for (let k = 1; k < maxScanPts; ) {
+      const qIdx = target.idx + k;
+      if (!closed && qIdx >= N) break;
+      const wrap = qIdx >= N;
+      const qpIdx = wrap ? (qIdx % N) : qIdx;
+      const sAcc = wrap ? (totalRefLen - s0 + cumS[qpIdx]) : (cumS[qpIdx] - s0);
+      if (sAcc > dScan) break;
+
+      const qp = pts[qpIdx];
+      const qK = Math.abs(qp.refCurvature !== undefined ? qp.refCurvature : (qp.curvature || 0));
+      if (qK > kPeakAlong) kPeakAlong = qK;
+
+      const qCid = (typeof qp.cornerId === "number") ? qp.cornerId : -1;
+      const qV = Math.max(0, (typeof qp.v_max === "number" && isFinite(qp.v_max))
+        ? qp.v_max : ((typeof qp.targetSpeed === "number" && isFinite(qp.targetSpeed)) ? qp.targetSpeed : 20));
+      if (qV > vMaxWindow) vMaxWindow = qV;
+      const isDescending = (qV < prevQV - 0.04) || (qV < vMaxWindow - 0.4);
+      prevQV = qV;
+      const qAllow = qV * calcM(qCid) * (qK > 0.005 ? _latCornerMult : 1.0);
+      if (qAllow < minAllow) { minAllow = qAllow; sMinAllow = sAcc; }
+
+      // Never brake off a rising straight-line acceleration ramp; only evaluate actual cornering / deceleration / stop points
+      const isFlatCeil = (qK < 0.004 && qAllow > 35.0);
+      const isBrkTarget = (!isFlatCeil) || isDescending || (qV <= 0.5);
+      const minDistCheck = isFlatCeil ? 5.0 : 1.6;
+      const minOver = isFlatCeil ? 2.2 : 0.18;
+      if (isBrkTarget && sAcc >= minDistCheck && u > qAllow + minOver) {
+        const sEff = Math.max(isFlatCeil ? 5.5 : 2.0, sAcc - reactDist);
+        const vMid = 0.5 * (u + qAllow);
+        const aBrkMid = Math.max(4.5, caps.brkFn(vMid) * muB) * obsScale * aggrB;
+        const aLatMid = Math.max(4.5, caps.latFn(vMid) * muL) * latObs;
+        // Estimate average lateral utilization along [0..sAcc] so curved braking points shift earlier cleanly
+        const ayPathMid = qAllow * qAllow * kPeakAlong;
+        const latFracPath = Math.min(0.90, Math.max(0.0, 0.50 * latUtilNow + 0.42 * (ayPathMid / aLatMid)));
+        const longFactor = Math.sqrt(Math.max(0.12, 1.0 - latFracPath * latFracPath));
+
+        const aReq = (u * u - qAllow * qAllow) / (2.0 * sEff);
+        const rPure = aReq / aBrkMid;
+        const rComb = rPure / longFactor;
+        if (rComb > ratioComb) ratioComb = rComb;
+        if (rPure > ratioPure) ratioPure = rPure;
+      }
+      k += (k < 18) ? 1 : (k < 65 ? 3 : 6);
+    }
+
+    const isStraightAccelRamp = (_locK < 0.004 && vMaxWindow > _vLocRaw + 0.35);
+    const vTopCeiling = (p && typeof p.vTopVeh === "number" && isFinite(p.vTopVeh)) ? p.vTopVeh : 100.0;
+    const isPlateauCeil = !isStraightAccelRamp && (_vLocRaw > 35.0 && _locK < 0.004 && _vLocRaw >= Math.min(vTopCeiling * 0.97, 50.0));
+    return { ratioComb, ratioPure, minAllow, sMinAllow, vLocalAllow, isPlateauCeil, isStraightAccelRamp };
   }
 
   drive(state, dt) {
     if (!this.path || !this.active) return { steer: 0, throttle: 0, brake: 0, target: null };
     
     const u = Math.max(0.1, state.u || 0);
-    
-    // G22：前轴世界坐标（state 是 CG，a = CG→前轴）。
-    //     旧的两处“前视”已全部删除：
-    //       ① `+ forward*(lookDist*0.22)` 平移 —— 方向跟车身航向而非赛道，弯中会把
-    //          查询点甩到弯外；且与曲率前馈重复计权。
-    //       ② 弧长前视点 —— 本控制器是 Stanley 型（横向误差在前轴 + 曲率前馈），
-    //          在等曲率弧上已精确；再取前视点切向做航向基准会多打 k·ld
-    //          （k=0.02、ld=20m 时多打 23°，而所需仅 3°）。详见 CircuitPath._leadDist。
     const fx = state.X - this.a * Math.sin(state.psi);
     const fy = state.Y + this.a * Math.cos(state.psi);
     
-    const target = this.path.getLookahead(fx, fy, u);
+    const target = (this._hintObj !== undefined || this.laneOffsetM || this.branchPref)
+      ? this.path.getLookahead(fx, fy, u, undefined, this._hintObj, this.laneOffsetM || 0, this.branchPref || null)
+      : this.path.getLookahead(fx, fy, u);
     
-    // ★ G22 根因修复：targetHeading / targetCurvature / 横向目标 三者现在【同源】，
-    //   全部来自赛车线（修复前 heading/curvature 取中心线、横向目标取赛车线，
-    //   航向项增益 1.0 对横向项 ~0.03 形成 30:1 压制 ⇒ 车被拉回中心线行驶）。
     let e_heading = target.targetHeading - state.psi;
-    while(e_heading > Math.PI) e_heading -= 2 * Math.PI;
-    while(e_heading < -Math.PI) e_heading += 2 * Math.PI;
+    while (e_heading > Math.PI) e_heading -= 2 * Math.PI;
+    while (e_heading < -Math.PI) e_heading += 2 * Math.PI;
     
-    // 横向误差：优先用路径给的 lineError（相对赛车线、法向也是赛车线法向）。
-    // 旧实现用【中心线法向 nx/ny】去量到赛车线的偏差，在换线区法向差可达十几度，
-    // 误差本身就量不准。无 lineError 的旧路径对象逐级回退。
     let e_line;
     if (typeof target.lineError === "number" && isFinite(target.lineError)) {
       e_line = target.lineError;
@@ -135,204 +322,300 @@ class UniversalAutoPilot {
     } else {
       e_line = target.crossTrackError;
     }
-    let safe_ey = e_line;
-    if (safe_ey > 6.0) safe_ey = 6.0;
-    if (safe_ey < -6.0) safe_ey = -6.0;
-    this.last_line_error = e_line;   /* 供 HUD“循迹偏离”显示（相对赛车线而非中心线） */
+    let safe_ey = Math.max(-8.0, Math.min(8.0, e_line));
+    this.last_line_error = e_line;
     
-    // G22：横向增益。旧的 k_st/(k_soft+u) 换算成标准 Stanley 形式 atan(K·e_y/u) 后，
-    //     等效 K = 1.6u/[(1+0.02u)(1.6+u)] ≈ 0.65~1.11（收敛距离 u/K ≈ 15~100m），
-    //     本身是合理整定——所以症状 1 的根因是【航向参考取错了线】，而不是横向
-    //     增益太小。故不得大幅括高 K：K 越大收敛距离 u/K 越短，弯中会过度修正
-    //     反而制造新的振荡（即用户描述的“扭来扭去”）。K 可调以便扫参定优。
     const K_LAT_BASE = (typeof this.kLat === "number" && isFinite(this.kLat)) ? this.kLat : 1.8;
     const _r = (typeof state.r === 'number' && isFinite(state.r)) ? state.r : 0;
     const _vv = (typeof state.v === 'number' && isFinite(state.v)) ? state.v : 0;
     const _beta = Math.atan2(_vv, Math.max(3.0, u));
     const _dynActive = (Math.abs(_r) > 1e-4 || Math.abs(_beta) > 1e-4);
 
-    // Track prolonged airborne flight (>0.09s) vs brief bump hops so jumps/moguls don't crank full steering in mid-air
+    // Track prolonged airborne flight (>0.09s) vs brief bump hops
     const _dtStep = (typeof dt === "number" && isFinite(dt) && dt > 0) ? Math.min(0.05, dt) : 0.016;
     if (this.eng && this.eng.telemetry && this.eng.telemetry.Fz) {
       const fz = this.eng.telemetry.Fz;
       const fzTotal = Math.max(0, fz.FL || 0) + Math.max(0, fz.FR || 0) + Math.max(0, fz.RL || 0) + Math.max(0, fz.RR || 0);
       const mg = Math.max(300, (this.eng.m || 1000) * 9.81);
-      if (fzTotal < 0.08 * mg) {
-        this._airTime = (this._airTime || 0) + _dtStep;
-      } else {
-        this._airTime = 0;
-      }
+      if (fzTotal < 0.08 * mg) this._airTime = (this._airTime || 0) + _dtStep;
+      else this._airTime = 0;
     } else {
       this._airTime = 0;
     }
     const flightFade = (this._airTime > 0.09) ? Math.max(0.0, 1.0 - (this._airTime - 0.09) / 0.12) : 1.0;
 
-    // Curvature preview + real-tire understeer gradient feedforward (K_us * u^2 * k) during live driving
+    const caps = this._getCapabilities(u);
+    const aggr = this._getAggressiveness();
+    const driverMode = this._inferDriverMode();
+
+    // 1. Multi-point Smooth Curvature Preview & Turn-In Anticipation (kinematic test preserves exact static !_dynActive)
     let kEff = target.targetCurvature || 0;
-    if (_dynActive && u > 12.0 && typeof this.path.getLookahead === 'function') {
-      const prevDist = Math.min(12.0, u * 0.16);
-      const prevPt = this.path.getLookahead(fx, fy, u, prevDist);
-      if (prevPt && typeof prevPt.targetCurvature === 'number' && isFinite(prevPt.targetCurvature)) {
-        kEff = 0.50 * kEff + 0.50 * prevPt.targetCurvature;
-      }
+    let kAheadPeak = Math.abs(kEff);
+    if (_dynActive && u > 10.0 && typeof this.path.getLookahead === 'function') {
+      const isShortAlt = (this.path.eventType === 'slalom' || this.path.eventType === 'dlc' || this.path.scenario === 'moose_test');
+      const prevDist = isShortAlt ? Math.min(3.5, u * 0.08) : Math.min(11.0, u * 0.14);
+      const qPt = (dM) => (this._hintObj !== undefined || this.laneOffsetM || this.branchPref)
+        ? this.path.getLookahead(fx, fy, u, dM, this._hintObj, this.laneOffsetM || 0, this.branchPref || null)
+        : this.path.getLookahead(fx, fy, u, dM);
+      const midPt = qPt(prevDist * 0.45);
+      const farPt = qPt(prevDist);
+      const kMid = (midPt && typeof midPt.targetCurvature === 'number' && isFinite(midPt.targetCurvature)) ? midPt.targetCurvature : kEff;
+      const kFar = (farPt && typeof farPt.targetCurvature === 'number' && isFinite(farPt.targetCurvature)) ? farPt.targetCurvature : kMid;
+      kEff = 0.35 * kEff + 0.40 * kMid + 0.25 * kFar;
+      kAheadPeak = Math.max(Math.abs(kEff), Math.abs(kMid), Math.abs(kFar));
     }
 
-    // Bounded speed-adaptive Stanley gain + smooth straight-line merge cap (prevents full-lock spin at launch/respawn)
+    // 2. Bounded Speed-Adaptive Stanley Tracking + Physics-Scaled Understeer Feedforward
     const K_LAT = _dynActive ? K_LAT_BASE * (1.0 + 0.006 * Math.max(0, Math.min(40.0, u - 18.0))) : K_LAT_BASE;
     let stanleyTerm = Math.atan2(K_LAT * safe_ey, _dynActive ? Math.max(8.0, u) : Math.max(3.0, u));
-    if (_dynActive && Math.abs(kEff) < 0.004) {
-      const mergeMax = 0.28 * Math.min(1.0, Math.max(0.30, u / 10.0));
+    if (_dynActive && kAheadPeak < 0.004) {
+      const mergeMax = 0.26 * Math.min(1.0, Math.max(0.30, u / 10.0));
       stanleyTerm = Math.max(-mergeMax, Math.min(mergeMax, stanleyTerm));
     }
     const steer_fb = -e_heading - stanleyTerm;
 
-    const kUsFF = _dynActive ? 0.0038 : 0.0; // rad / (m/s^2) real front-tire slip feedforward
-    const steer_ff = -Math.atan2(this.wb * kEff, 1.0) - kUsFF * (u * u * kEff);
+    // Scale understeer gradient feedforward gently down as aero grip rises so high-downforce EV/Formula cars don't over-crank front slip
+    const kUsFF = _dynActive ? Math.max(0.0014, Math.min(0.0038, 0.0036 * (16.0 / Math.max(14.0, caps.aLatNow)))) : 0.0;
+    const ayPathFF = Math.sign(kEff) * Math.min(caps.aLatNow * 1.02, Math.abs(u * u * kEff));
+    const steer_ff = -Math.atan2(this.wb * kEff, 1.0) - kUsFF * ayPathFF;
     
     let raw_steer = (steer_fb + steer_ff) * (180.0 / Math.PI);
     raw_steer = Math.max(-28, Math.min(28, raw_steer));
 
-    // Zero-lag speed-scheduled yaw-rate damping (full authority over bumps at mid-speed, calm at 200+ km/h, faded in sustained flight)
-    const _rTarget = u * kEff;
-    const kYawBase = (typeof this.kYaw === 'number' && isFinite(this.kYaw)) ? this.kYaw : (_dynActive ? 0.13 : 0.04);
-    const kYaw = _dynActive ? (kYawBase / (1.0 + 0.008 * Math.max(0, u - 22.0))) : kYawBase;
+    // 3. Yaw-Rate Reference Damping (bounded to physical cornering grip) + Progressive Countersteer
+    const _rPhysCap = (caps.aLatNow * 1.08) / Math.max(4.0, u);
+    const _rTarget = Math.sign(kEff) * Math.min(_rPhysCap, Math.abs(u * kEff));
+    const kYawBase = (typeof this.kYaw === 'number' && isFinite(this.kYaw)) ? this.kYaw : (_dynActive ? 0.14 : 0.04);
+    const kYaw = _dynActive ? (kYawBase / (1.0 + 0.007 * Math.max(0, u - 22.0))) : kYawBase;
     const yaw_deg = -(180.0 / Math.PI) * kYaw * (_rTarget - _r) * flightFade;
 
-    // True countersteer: only when speed > 50 km/h, grounded, and yaw rate actively drives slide outward (_r * _beta > 0)
-    const kBeta = (typeof this.kBeta === 'number' && isFinite(this.kBeta)) ? this.kBeta : 0.45;
-    const _bEx = Math.max(0, Math.abs(_beta) - 3.0 * Math.PI / 180);
-    const isSpinOut = _dynActive && u > 14.0 && (_r * _beta > 0) && flightFade > 0.25;
-    const spinScale = isSpinOut ? Math.min(1.0, Math.abs(_r) / 0.12) * flightFade : 0;
-    const beta_deg = isSpinOut ? (Math.sign(_beta) * (180.0 / Math.PI) * kBeta * _bEx * spinScale) : 0;
+    const kBeta = (typeof this.kBeta === 'number' && isFinite(this.kBeta)) ? this.kBeta : 0.52;
+    const _bEx = Math.max(0, Math.abs(_beta) - 2.8 * Math.PI / 180);
+    const isOversteer = _dynActive && u > 12.0 && (_r * _beta > 0) && Math.abs(_r) > 0.06 && flightFade > 0.25;
+    const spinScale = isOversteer ? Math.min(1.0, Math.abs(_r) / 0.11) * flightFade : 0;
+    const beta_deg = isOversteer ? (Math.sign(_beta) * (180.0 / Math.PI) * kBeta * _bEx * spinScale) : 0;
     raw_steer = Math.max(-28, Math.min(28, raw_steer + yaw_deg + beta_deg));
 
-    // Pacejka Front-Slip-Angle Guard (keeps full 10.5 deg on bumps; tightens only after >0.09s airborne flight so landing aligns cleanly)
+    // 4. Combined-Slip-Aware Front Slip-Angle Guard (keeps front tires right at Pacejka peak, preventing post-peak plow washout)
+    const peakAlphaDeg = this._getTirePeakSlipDeg();
     if (_dynActive && u > 12.0) {
       const zeroSlipDeg = Math.atan2(_vv - this.a * _r, Math.max(4.0, u)) * (180.0 / Math.PI);
-      const maxSlipDeg = 4.5 + 6.0 * flightFade;
+      const longUtilPrev = Math.max(this.last_brake || 0, this.last_throttle > 0.2 ? 0.35 * this.last_throttle : 0);
+      const maxSlipDeg = Math.max(3.8, (peakAlphaDeg * (0.64 + 0.36 * Math.sqrt(Math.max(0.15, 1.0 - longUtilPrev * longUtilPrev)))) * (0.45 + 0.55 * flightFade));
       raw_steer = Math.max(-28, Math.min(28, Math.max(zeroSlipDeg - maxSlipDeg, Math.min(zeroSlipDeg + maxSlipDeg, raw_steer))));
     }
     this.last_beta = _beta;
-
     this.last_r_err = _rTarget - _r;
     const _betaAbs = Math.abs(_beta);
-    
-    // Keep full 220 deg/s countersteer rate across all speeds so emergency high-speed catches never lag
-    const max_steer_rate = 220.0; // deg/s
-    const d_steer = Math.max(-max_steer_rate * dt, Math.min(max_steer_rate * dt, raw_steer - this.last_steer));
+
+    const max_steer_rate = 240.0; // deg/s crisp racing steering hand speed
+    const d_steer = Math.max(-max_steer_rate * _dtStep, Math.min(max_steer_rate * _dtStep, raw_steer - this.last_steer));
     let ctrl_steer = this.last_steer + d_steer;
     this.last_steer = ctrl_steer;
-    
-    // Longitudinal Speed Control with Smooth Deadband & Friction-Circle Trail Braking
-    const _capMode = !!(this.path && this.path.capabilityMode === 'car');
-    const _vLoc = Math.max(1, target.targetSpeed || 20);
-    const _mLo = (typeof this.capMarginLow === 'number' && isFinite(this.capMarginLow)) ? this.capMarginLow : 0.90;
-    const _mHi = (typeof this.capMarginHigh === 'number' && isFinite(this.capMarginHigh)) ? this.capMarginHigh : 1.00;
-    const _calcCapM = (vPt) => {
-      const f = Math.min(1, Math.max(0, Math.max(1, vPt) / 70));
-      return _mHi + (_mLo - _mHi) * f;
-    };
-    const capMargin = _calcCapM(_vLoc);
-    const cid = (typeof target.cornerId === "number") ? target.cornerId : -1;
-    const margin = _capMode ? capMargin
-      : ((cid >= 0 && this.cornerMargins[cid] !== undefined) ? this.cornerMargins[cid] : 1.0);
-    let e_v = target.targetSpeed * margin - u;
-    this.pid_speed.integral += e_v * dt;
-    this.pid_speed.integral = Math.max(-6, Math.min(6, this.pid_speed.integral));
-    
-    const d_err = (e_v - this.pid_speed.last_err) / (dt + 1e-6);
-    this.pid_speed.last_err = e_v;
-    
-    const accel_cmd = this.pid_speed.p * e_v + this.pid_speed.i * this.pid_speed.integral + this.pid_speed.d * d_err;
-    
-    // True Friction Circle Allocation using steer + actual lateral G (prevents full braking mid-corner!)
-    const _capObj = (this.path && this.path.capability) ? this.path.capability : null;
-    const _capFn = (this.path && this.path.capabilityFn) ? this.path.capabilityFn : null;
-    const _aLatMax = (_capFn && _capFn.lateral) ? _capFn.lateral(u) : (1.35 * 9.81 * 0.90);
-    const _ayPath = u * u * Math.abs(kEff);
-    const _ayMeas = (this.eng && this.eng.telemetry) ? Math.abs(this.eng.telemetry.ay || 0) * 9.81 : 0;
-    const steer_ratio = Math.abs(ctrl_steer) / 26.0;
-    const latUtil = Math.min(0.97, Math.max(steer_ratio, Math.max(_ayPath, _ayMeas) / Math.max(4.5, _aLatMax)));
-    const long_avail = Math.max(0.14, Math.sqrt(Math.max(0.02, 1.0 - latUtil * latUtil)));
-    
-    let target_throttle = 0, target_brake = 0;
-    
-    if (accel_cmd > 0.08) {
-      target_throttle = Math.min(1.0, accel_cmd * 0.42) * long_avail;
-      const v_lat = Math.abs(state.v || 0);
-      if (v_lat > 0.6) {
-        target_throttle = Math.max(0, target_throttle - (v_lat - 0.6) * 1.1);
-      }
-      target_brake = 0;
-    } else if (accel_cmd < -0.55) {
-      target_throttle = 0;
-      target_brake = Math.min(1.0, (-accel_cmd - 0.55) * 0.42) * long_avail;
-    } else {
-      target_throttle = 0;
-      target_brake = 0;
+
+    // 5. Telemetry Feedback (Lateral G, Wheel Slip Ratios, Front/Rear Alpha)
+    const tel = (this.eng && this.eng.telemetry) ? this.eng.telemetry : null;
+    let kDriveMax = 0, kBrakeWorst = 0, alphaFDeg = 0, alphaRDeg = 0;
+    if (tel && tel.kappa) {
+      const kp = tel.kappa;
+      kDriveMax = Math.max(0, kp.FL || 0, kp.FR || 0, kp.RL || 0, kp.RR || 0);
+      kBrakeWorst = Math.max(0, -(kp.FL || 0), -(kp.FR || 0), -(kp.RL || 0), -(kp.RR || 0));
+    }
+    if (tel && tel.alpha) {
+      const al = tel.alpha;
+      alphaFDeg = 0.5 * (Math.abs(al.FL || 0) + Math.abs(al.FR || 0)) * (180.0 / Math.PI);
+      alphaRDeg = 0.5 * (Math.abs(al.RL || 0) + Math.abs(al.RR || 0)) * (180.0 / Math.PI);
     }
 
-    // Full-Horizon Multi-Point Braking Preview (scans up to full stopping distance along racing line, uncapped!)
-    const _aBrakeMax = (_capFn && _capFn.brake) ? _capFn.brake(u) : ((_capObj && _capObj.brake) ? _capObj.brake(u) : 11.0);
-    const _pts = this.path && this.path.pts;
-    if (_capMode && _pts && _pts.length > 10 && typeof target.idx === 'number' && u > 12.0) {
-      const _N = _pts.length;
-      const _dScan = Math.max(60.0, (u * u) / (2.0 * Math.max(2.0, _aBrakeMax * 0.80)) + 45.0);
-      let _sAcc = 0, _aReqMax = 0;
-      let _prevP = _pts[target.idx];
-      for (let k = 1; k < 220; k++) {
-        const _qp = _pts[(target.idx + k) % _N];
-        _sAcc += Math.hypot((_qp.refX !== undefined ? _qp.refX : _qp.x) - (_prevP.refX !== undefined ? _prevP.refX : _prevP.x),
-                            (_qp.refY !== undefined ? _qp.refY : _qp.y) - (_prevP.refY !== undefined ? _prevP.refY : _prevP.y));
-        _prevP = _qp;
-        if (_sAcc > _dScan) break;
-        const _qMargin = _calcCapM(_qp.v_max || 20);
-        const _vAllow = (_qp.v_max || 20) * _qMargin;
-        if (u > _vAllow) {
-          const _aReq = (u * u - _vAllow * _vAllow) / (2.0 * Math.max(4.0, _sAcc));
-          if (_aReq > _aReqMax) _aReqMax = _aReq;
+    const _ayPath = u * u * kAheadPeak;
+    const _ayMeas = tel ? Math.abs(tel.ay || 0) * 9.81 : 0;
+    const steer_ratio = Math.abs(ctrl_steer) / 26.0;
+    const tireLatUtil = Math.min(0.99, Math.max(alphaFDeg, alphaRDeg) / Math.max(4.5, peakAlphaDeg));
+    const latEffNow = caps.aLatNow * Math.max(0.65, Math.min(1.02, this._latObsGain || 0.98));
+    const latUtil = Math.min(0.98, Math.max(steer_ratio * 0.85, Math.max(_ayPath, _ayMeas) / Math.max(4.5, latEffNow), tireLatUtil * 0.96));
+    const long_avail = Math.max(0.10, Math.sqrt(Math.max(0.02, 1.0 - latUtil * latUtil)));
+
+    // Adaptive braking & cornering grip calibration from live tire slip & surface feedback (handles wet patches & aero balance shifts)
+    if (driverMode === "race" && this.last_brake > 0.65 && latUtil < 0.35 && tel && typeof tel.ax === "number" && isFinite(tel.ax)) {
+      const obsDecel = Math.max(0, -tel.ax * 9.81);
+      const expected = Math.max(4.0, caps.aBrkPure * this.last_brake);
+      const ratio = Math.max(0.68, Math.min(1.06, obsDecel / expected));
+      this._brkObsGain = this._brkObsGain + (ratio - this._brkObsGain) * Math.min(1.0, _dtStep * 2.5);
+    }
+    const _isChaos = !!(this.path && this.path.eventType === "chaos");
+    const _latObsFloor = _isChaos ? 0.65 : 0.78;
+    if (driverMode === "race" && u > 12.0) {
+      if (_betaAbs > 5.6 * Math.PI / 180 || (alphaFDeg > peakAlphaDeg * 0.90 && Math.abs(e_line) > 0.80)) {
+        this._latObsGain = Math.max(_latObsFloor, (this._latObsGain || 1.00) - (_isChaos ? 1.1 : 0.85) * _dtStep);
+        this._brkObsGain = Math.max(_isChaos ? 0.70 : 0.74, (this._brkObsGain || 0.98) - 0.65 * _dtStep);
+      } else if (_betaAbs < 3.0 * Math.PI / 180 && Math.abs(e_line) < 0.75) {
+        this._latObsGain = Math.min(1.01, (this._latObsGain || 1.00) + 0.35 * _dtStep);
+        this._brkObsGain = Math.min(0.99, (this._brkObsGain || 0.98) + 0.25 * _dtStep);
+      }
+    }
+
+    // 6. Longitudinal Race-Driver Control
+    let target_throttle = 0, target_brake = 0;
+
+    if (driverMode === "race") {
+      const brkPlan = this._scanBrakingDemand(target, u, caps, aggr, latUtil);
+      const latFactorCommit = Math.max(0, Math.min(1, (latUtil - 0.22) / 0.45));
+      const commitBase = 0.90 + 0.06 * Math.max(0, Math.min(1, (aggr - 0.72) / 0.33));
+      const commitThresh = commitBase - 0.23 * latFactorCommit;
+      const releaseThresh = 0.24;
+      const isFlatCruiseCap = brkPlan.isPlateauCeil && (kAheadPeak < 0.004);
+      const isStraightFree = isFlatCruiseCap || brkPlan.isStraightAccelRamp;
+      const immediateOverspeed = !isStraightFree && (u > brkPlan.vLocalAllow * (latUtil > 0.52 ? 1.025 : 1.05));
+
+      if (this._longMode === "BRAKE") {
+        if (brkPlan.ratioComb < releaseThresh && !immediateOverspeed) {
+          this._longMode = (latUtil > 0.46 || (brkPlan.sMinAllow < 40.0 && brkPlan.minAllow < u - 0.8)) ? "APEX" : "WOT";
+        }
+      } else {
+        if (brkPlan.ratioComb >= commitThresh || (!isStraightFree && u > brkPlan.vLocalAllow * 1.04 && u > 8.0)) {
+          this._longMode = "BRAKE";
+        } else if (latUtil > 0.58 && u > brkPlan.vLocalAllow * 0.95) {
+          this._longMode = "APEX";
+        } else {
+          this._longMode = "WOT";
         }
       }
-      if (_aReqMax > 0.35) {
-        const _ffBrake = Math.min(1.0, _aReqMax / Math.max(2.5, _aBrakeMax * 0.85)) * long_avail;
-        target_brake = Math.max(target_brake, _ffBrake);
+
+      if (this._longMode === "BRAKE") {
         target_throttle = 0;
+        // Firm threshold braking at ~95-100% straight grip, smoothly scaling down along remaining friction circle in trail-brake
+        const straightBrk = Math.min(1.0, brkPlan.ratioPure / 0.87);
+        const emergOver = (brkPlan.ratioComb > 1.05 || u > brkPlan.vLocalAllow * 1.06) ? 0.14 : 0.0;
+        const trailCap = Math.min(1.0, long_avail + emergOver);
+        target_brake = Math.min(trailCap, Math.max(straightBrk, immediateOverspeed ? 0.35 * trailCap : 0));
+      } else if (this._longMode === "APEX") {
+        // Balanced apex / high-lateral modulation: maintain carry throttle & strong exit commitment
+        target_brake = 0;
+        const vErrRatio = (brkPlan.vLocalAllow * 1.005 - u) / Math.max(2.5, 0.12 * brkPlan.vLocalAllow);
+        const speedAllow = Math.max(0.18, Math.min(1.0, 0.32 + 0.68 * vErrRatio));
+        const gripExitBudget = Math.max(0.30, Math.min(1.0, long_avail * 1.25));
+        target_throttle = Math.max(0.13, Math.min(1.0, gripExitBudget * speedAllow));
+      } else {
+        // True Straight / Corner-Exit Full Throttle (WOT), feathering only when hitting flat plateau Vmax ceiling
+        target_brake = 0;
+        if (brkPlan.vLocalAllow <= 0.5) {
+          target_throttle = 0;
+          target_brake = (u > 0.15) ? 0.95 : 0.40;
+        } else if (isFlatCruiseCap && u > brkPlan.vLocalAllow * 1.002) {
+          target_throttle = Math.max(0.0, Math.min(1.0, 1.0 - (u - brkPlan.vLocalAllow * 1.002) / 2.2));
+        } else {
+          target_throttle = 1.0;
+        }
+      }
+
+      // Traction-limit, understeer-washout, and oversteer-slip throttle modulation (only cuts aggressively if actually pushing off-line!)
+      if (target_throttle > 0.05) {
+        if (kDriveMax > 0.14) {
+          const tcCut = Math.min(0.84, (kDriveMax - 0.14) / 0.20);
+          target_throttle *= (1.0 - tcCut);
+        }
+        const pushingOffLine = (Math.abs(e_line) > 0.58) || ((alphaFDeg - alphaRDeg) > 4.4 && alphaFDeg > peakAlphaDeg * 0.92);
+        if (pushingOffLine && alphaFDeg > peakAlphaDeg * 0.84 && (alphaFDeg - alphaRDeg) > 2.8) {
+          const usExcess = Math.max((alphaFDeg - peakAlphaDeg * 0.84) / (peakAlphaDeg * 0.28), ((alphaFDeg - alphaRDeg) - 2.8) / 3.5);
+          const usCut = Math.min(0.85, Math.max(0.0, usExcess));
+          target_throttle *= (1.0 - usCut);
+          if (this._longMode === "APEX" && Math.abs(e_line) < 0.65) {
+            target_throttle = Math.max(0.10, target_throttle);
+          }
+          if (alphaFDeg > peakAlphaDeg * 0.96 && Math.abs(e_line) > 0.85 && _ayMeas > 0.45 * 9.81) {
+            target_brake = Math.max(target_brake, Math.min(0.28 * long_avail, usCut * 0.28));
+          }
+        }
+      }
+    } else if (driverMode === "drag_stop") {
+      // Accel & Brake test: flat-out WOT until brake trigger gate, then 100% threshold stop
+      const stopNow = (target.targetSpeed <= 0.25);
+      if (stopNow) {
+        target_throttle = 0;
+        target_brake = (u > 0.15) ? 1.0 : 0.45;
+      } else {
+        target_throttle = (kDriveMax > 0.16) ? Math.max(0.25, 1.0 - (kDriveMax - 0.16) / 0.24) : 1.0;
+        target_brake = 0;
+      }
+    } else {
+      // Steady / Proving-ground target-speed mode (moose, skidpad, bumps, DLC, slalom) with crisp preview & explicit stop handling
+      let vTarget = (typeof target.targetSpeed === "number" && isFinite(target.targetSpeed)) ? Math.max(0.0, target.targetSpeed) : 20.0;
+      if (vTarget <= 0.25) {
+        target_throttle = 0;
+        target_brake = (u > 0.15) ? 0.95 : 0.40;
+      } else {
+        if (typeof this.path.getLookahead === "function" && u > 5.0 && this.path.scenario !== "accel_brake") {
+          const sAhead = Math.max(20.0, u * u / (2.0 * Math.max(4.0, caps.aBrkPure * 0.75)) + 10.0);
+          for (const dM of [12.0, 26.0, Math.min(60.0, sAhead)]) {
+            const qp = this.path.getLookahead(fx, fy, u, dM);
+            if (qp && typeof qp.targetSpeed === "number" && qp.targetSpeed < u - 0.8) {
+              const aReq = (u * u - qp.targetSpeed * qp.targetSpeed) / (2.0 * Math.max(4.0, dM));
+              if (aReq > 0.35 * caps.aBrkPure) {
+                vTarget = Math.min(vTarget, qp.targetSpeed);
+              }
+            }
+          }
+        }
+        const cid = (typeof target.cornerId === "number") ? target.cornerId : -1;
+        const margin = (cid >= 0 && this.cornerMargins[cid] !== undefined) ? this.cornerMargins[cid] : 1.0;
+        const e_v = vTarget * margin - u;
+        this.pid_speed.integral = Math.max(-5, Math.min(5, this.pid_speed.integral + e_v * _dtStep));
+        const d_err = (e_v - this.pid_speed.last_err) / (_dtStep + 1e-6);
+        this.pid_speed.last_err = e_v;
+        const accel_cmd = this.pid_speed.p * e_v + this.pid_speed.i * this.pid_speed.integral + this.pid_speed.d * d_err;
+        // Mild aerodynamic/rolling cruise trim avoids switching between throttle and zero deadband
+        const dragTrim = Math.min(0.26, 0.04 + 0.18 * Math.pow(Math.min(1.2, u / 65.0), 2));
+        if (accel_cmd > -0.10) {
+          target_throttle = Math.max(0.0, Math.min(1.0, dragTrim + accel_cmd * 0.45)) * long_avail;
+          target_brake = 0;
+        } else {
+          target_throttle = 0;
+          target_brake = Math.min(1.0, (-accel_cmd - 0.10) * 0.55) * long_avail;
+        }
       }
     }
 
-    // Sideslip brake/throttle release guard (stabilizes rear axle under trail-braking)
-    if (_betaAbs > 3.5 * Math.PI / 180) {
-      const over = Math.min(1.0, (_betaAbs - 3.5 * Math.PI / 180) / (9.0 * Math.PI / 180));
-      target_brake *= (1.0 - 0.88 * over);
-      target_throttle *= (1.0 - over);
+    // Sideslip stability guard: bleed brake at 3.8 deg to stop trail-brake snap oversteer,
+    // while tightening throttle slip protection on Chaos jumps/rough terrain (3.8 deg vs 4.6 deg smooth track).
+    if (_betaAbs > 3.8 * Math.PI / 180 && target_brake > 0) {
+      const overB = Math.min(1.0, (_betaAbs - 3.8 * Math.PI / 180) / (8.5 * Math.PI / 180));
+      target_brake *= (1.0 - 0.85 * overB);
     }
-    
-    // All-Mode Proactive ABS Modulation (prevents wheel lockup across all presets & speeds)
-    if (state.omega && target_brake > 0.02) {
-      const _pickR = (ax) => {
-        const t = this.Scfg && this.Scfg[ax] && this.Scfg[ax].tire;
-        return (t && typeof t.R === 'number' && t.R > 0) ? t.R / 1000 : 0.28;
-      };
-      const _Rf = _pickR('front'), _Rr = _pickR('rear');
-      const _au = Math.max(2.0, Math.abs(u));
-      let _maxSlip = 0;
-      const _wheels = [['FL', _Rf], ['FR', _Rf], ['RL', _Rr], ['RR', _Rr]];
-      for (const _w of _wheels) {
-        const om = state.omega[_w[0]];
-        if (typeof om !== 'number' || !isFinite(om) || om < 0) continue;
-        const kappa = (om * _w[1] - u) / _au;
-        if (kappa < 0 && -kappa > _maxSlip) _maxSlip = -kappa;
+    const betaThrDeg = (_isChaos || flightFade < 0.99) ? 3.8 : 4.6;
+    if (_betaAbs > betaThrDeg * Math.PI / 180 && target_throttle > 0) {
+      const overT = Math.min(1.0, (_betaAbs - betaThrDeg * Math.PI / 180) / (9.0 * Math.PI / 180));
+      target_throttle *= (1.0 - 0.92 * overT);
+    }
+
+    // Non-ABS Driver Threshold Modulation: keep peak braking slip near 12-14% instead of locking wheels
+    const _wheelAbsOn = !!(this.Scfg && this.Scfg.absEnabled);
+    if (!_wheelAbsOn && target_brake > 0.02) {
+      let _maxSlip = kBrakeWorst;
+      if (_maxSlip <= 0 && state.omega) {
+        const _pickR = (ax) => {
+          const t = this.Scfg && this.Scfg[ax] && this.Scfg[ax].tire;
+          return (t && typeof t.R === 'number' && t.R > 0) ? t.R / 1000 : 0.28;
+        };
+        const _Rf = _pickR('front'), _Rr = _pickR('rear');
+        const _au = Math.max(2.0, Math.abs(u));
+        for (const _w of [['FL', _Rf], ['FR', _Rf], ['RL', _Rr], ['RR', _Rr]]) {
+          const om = state.omega[_w[0]];
+          if (typeof om !== 'number' || !isFinite(om) || om < 0) continue;
+          const kp = (om * _w[1] - u) / _au;
+          if (kp < 0 && -kp > _maxSlip) _maxSlip = -kp;
+        }
       }
-      if (_maxSlip > 0.10) {
-        const _cut = Math.min(0.92, (_maxSlip - 0.10) / 0.28);
+      if (_maxSlip > 0.125) {
+        const _cut = Math.min(0.75, (_maxSlip - 0.125) / 0.22);
         target_brake *= (1.0 - _cut);
       }
     }
 
-    // 1st-Order Low-Pass Smoothing Filter to eliminate 60Hz square-wave chatter
-    const filter_alpha = Math.min(1.0, dt / 0.045);
-    let ctrl_throttle = this.last_throttle + (target_throttle - this.last_throttle) * filter_alpha;
-    let ctrl_brake = this.last_brake + (target_brake - this.last_brake) * filter_alpha;
+    // Asymmetric fast lift/attack actuator response (~25 ms snap lift, ~35 ms threshold brake hit)
+    const tauThr = (target_throttle < this.last_throttle) ? 0.022 : 0.040;
+    const tauBrk = (target_brake > this.last_brake) ? 0.030 : 0.045;
+    let ctrl_throttle = this.last_throttle + (target_throttle - this.last_throttle) * Math.min(1.0, _dtStep / tauThr);
+    let ctrl_brake = this.last_brake + (target_brake - this.last_brake) * Math.min(1.0, _dtStep / tauBrk);
     
     if (ctrl_throttle < 0.015) ctrl_throttle = 0;
     if (ctrl_brake < 0.015) ctrl_brake = 0;
@@ -340,14 +623,12 @@ class UniversalAutoPilot {
     this.last_throttle = ctrl_throttle;
     this.last_brake = ctrl_brake;
     
-    // P2a：DRS 自动判定——赛车线目标带 isDRS（赛道 DRS 区标记，见 buildShanghaiCircuit
-    // wp 定义）且车速超阈值才开翼；物理在 step() 消费（阻力 ×drsCdScale、后轴下压
-    // ×drsClScale），HUD 徽章同读 ctrl.drs——告别“只显示不消费”。
     const qsD = (this.Scfg && this.Scfg.qs) || {};
     const drsVMin = (typeof qsD.drsVms === 'number' && isFinite(qsD.drsVms)) ? qsD.drsVms : 40.0;
     const ctrl_drs = !!(target && target.isDRS && u > drsVMin);
+    const ctrl_abs = _wheelAbsOn;
 
-    return { steer: ctrl_steer, throttle: ctrl_throttle, brake: ctrl_brake, drs: ctrl_drs, target: target };
+    return { steer: ctrl_steer, throttle: ctrl_throttle, brake: ctrl_brake, drs: ctrl_drs, abs: ctrl_abs, target: target };
   }
 }
 
@@ -552,6 +833,8 @@ class VehicleDynamics15DOF {
     const h_rc_f = (SIM_data && SIM_data.rcH_F !== null && SIM_data.rcH_F !== undefined ? SIM_data.rcH_F : 50) / 1000;
     const h_rc_r = (SIM_data && SIM_data.rcH_R !== null && SIM_data.rcH_R !== undefined ? SIM_data.rcH_R : 65) / 1000;
     const h_roll_axis = (h_rc_f + h_rc_r) / 2;
+    this.h_rc_f_init = h_rc_f;
+    this.h_rc_r_init = h_rc_r;
     /* 2026-11-19（P35 统一）：侧倾力臂用**簧载质心高** `hs`，不是整车质心高 `hcg`。
        物理上侧倾的是簧上质量；簧下质量不随车身滚转（本模型里它只有垂向 DOF）。
        用整车质心会系统性错配——formula 预设 hs=285 vs hcg=270，差 5.6%。
@@ -568,7 +851,23 @@ class VehicleDynamics15DOF {
       ? S_config.rear.compSteerDegPerKN : 0.4;
     this.kCompSteer_F = _compF * Math.PI / 180 / 1000;
     this.kCompSteer_R = _compR * Math.PI / 180 / 1000;
+    /* Phase 4.5：制动纵向顺应束角 (longCompToeDegPerKN) 与侧向外倾柔度退化 (camberCompDegPerKN) */
+    const _lCompF = (S_config && S_config.front && isFinite(S_config.front.longCompToeDegPerKN))
+      ? S_config.front.longCompToeDegPerKN : 0.0;
+    const _lCompR = (S_config && S_config.rear && isFinite(S_config.rear.longCompToeDegPerKN))
+      ? S_config.rear.longCompToeDegPerKN : 0.0;
+    const _cCompF = (S_config && S_config.front && isFinite(S_config.front.camberCompDegPerKN))
+      ? S_config.front.camberCompDegPerKN : 0.0;
+    const _cCompR = (S_config && S_config.rear && isFinite(S_config.rear.camberCompDegPerKN))
+      ? S_config.rear.camberCompDegPerKN : 0.0;
+    this.kLongCompToe_F = _lCompF * Math.PI / 180 / 1000;
+    this.kLongCompToe_R = _lCompR * Math.PI / 180 / 1000;
+    this.kCamberComp_F = _cCompF * Math.PI / 180 / 1000;
+    this.kCamberComp_R = _cCompR * Math.PI / 180 / 1000;
     this._FyPrev = { FL: 0, FR: 0, RL: 0, RR: 0 };
+    this._FxLongPrev = { FL: 0, FR: 0, RL: 0, RR: 0 };
+    this._FBodyLongPrev = { FL: 0, FR: 0, RL: 0, RR: 0 };
+    this._FBodyLatPrev = { FL: 0, FR: 0, RL: 0, RR: 0 };
     /* 2026-11-19：供 20-lat-bench 的解析侧倾锚读取（P33 侧向翻默认后需要） */
     this.rollInertiaOn = (S_config && S_config.rollInertia !== false);
     this.rTireM = (S_config && S_config.tire && isFinite(S_config.tire.R)) ? S_config.tire.R / 1000 : 0.26;
@@ -651,6 +950,12 @@ class VehicleDynamics15DOF {
        ⚠ 参数：mU（非簧载质量/角，kg）、kT（轮胎垂向刚度 N/mm）、
          cT（轮胎垂向阻尼，由阻尼比 ζ 推导，缺省 0.06）。 */
     this.wheelDof = !(S_config && S_config.wheelDof === false);
+    this._tcsEstimate = undefined;
+    this._launchTimer = 0;
+    this._launchEngaged = false;
+    this._launchProf = (S_config && S_config.launchActive === true && typeof LAUNCH_MODES !== "undefined")
+      ? (S_config.launchCfg || LAUNCH_MODES[S_config.launchMode || "f1_clutch_launch"] || null)
+      : null;
     /* ★ 2026-11-20 · 轮胎包络开关（见 _envelopeRoadZ）。默认开启；
        `S.tireEnvelope === false` 回到逐点接触（历史行为，逐位可比）。
        `S.envelopeProbes` 给探针数：**缺省 5**。⚠ 不能用 3 —— Hann 窗在 ±1 处
@@ -729,6 +1034,7 @@ class VehicleDynamics15DOF {
       isKerb: { FL: false, FR: false, RL: false, RR: false },
       alpha: { FL: 0, FR: 0, RL: 0, RR: 0 }, 
       kappa: { FL: 0, FR: 0, RL: 0, RR: 0 },
+      absActive: { FL: false, FR: false, RL: false, RR: false },
       ax: 0, ay: 0, az: 0,
       aero: { downF_f: 0, downF_r: 0, downF: 0, drag: 0, geF: 1, geR: 1, hF: 0.11, hR: 0.11, drs: false }
     };
@@ -746,51 +1052,49 @@ class VehicleDynamics15DOF {
      不整体报废。
      G29（2026-09-04）：优先级链插入 SIM.userTire（轮胎工坊自定义参数，14-tire-lab.js
      写入）；实测标定仍最高。缺省 D 表未动，test_dom.js:217 正则锁与 tphys_parity 不受影响。 */
-  resolveTireParams() {
+  resolveTireParams(axle) {
     /* Ls = 侧偏松弛长度 m（S2，M20 2026-10-17）。缺省 0.35 与引擎 v3models.py:404
-       `Ls: float = 0.35` 及 TPHYS 09-track.js:92 同值。 */
+       `Ls: float = 0.35` 及 TPHYS 09-track.js:92 同值。
+       Phase 4.4：支持分轴独立配方（SIM.tireCalibF/R → S[axle].tire.mf → SIM.userTireF/R），
+       未配置分轴来源时按轴无缝回落全局 SIM.tireCalib → SIM.userTire → D。 */
     const D = { Fy0: 5250.0, By: 20.0, Cy: 1.2, Ey: -0.5, FzNom: 3500.0, LS: 0.10, Cg: 6.0, Ls: 0.35 };
+    const axKey = (axle === 'front' || axle === 'rear') ? axle : null;
     const tc = (this.SIM && this.SIM.tireCalib) ? this.SIM.tireCalib : null;
+    const tcAx = (axKey && this.SIM) ? (axKey === 'front' ? this.SIM.tireCalibF : this.SIM.tireCalibR) : null;
+    const stAx = (axKey && this.S && this.S[axKey] && this.S[axKey].tire && this.S[axKey].tire.mf) ? this.S[axKey].tire.mf : null;
+    const utAx = (axKey && this.SIM) ? (axKey === 'front' ? this.SIM.userTireF : this.SIM.userTireR) : null;
     const ut = (this.SIM && this.SIM.userTire) ? this.SIM.userTire : null;   // G29 轮胎工坊
     const pick = (k, minExclusive) => {
       const ok = v => (typeof v === 'number' && isFinite(v) &&
                        (minExclusive === undefined || v > minExclusive));
-      if (tc && ok(tc[k])) return tc[k];   // ① 实测标定最高
-      if (ut && ok(ut[k])) return ut[k];   // ② G29 用户自定义次之
-      return D[k];                          // ③ 引擎缺省（对拍锚，不改值）
+      if (tcAx && ok(tcAx[k])) return tcAx[k]; // ① 分轴实测标定最高
+      if (tc && ok(tc[k])) return tc[k];       // ② 整车实测标定次之
+      if (stAx && ok(stAx[k])) return stAx[k]; // ③ 分轴 S[axle].tire.mf
+      if (utAx && ok(utAx[k])) return utAx[k]; // ④ 分轴工坊 SIM.userTireF/R
+      if (ut && ok(ut[k])) return ut[k];       // ⑤ G29 共享工坊 SIM.userTire
+      return D[k];                             // ⑥ 引擎缺省（对拍锚，不改值）
     };
     const FzNom = pick('FzNom', 0), By = pick('By', 0), Fy0 = pick('Fy0');
-    // Ey 不在 TIRE_MF_QS 里，单独走 SIM.tireCalibEy（与引擎侧 payload 同口径）；
-    // G29 后 pick('Ey') 链含 userTire 层（tireCalibEy 仍最优先）。
+    const eySimAx = (axKey && this.SIM) ? this.SIM[axKey === 'front' ? 'tireCalibEyF' : 'tireCalibEyR'] : NaN;
     const eySim = (this.SIM && typeof this.SIM.tireCalibEy === 'number') ? this.SIM.tireCalibEy : NaN;
-    const Ey = isFinite(eySim) ? eySim : pick('Ey');
+    const Ey = isFinite(eySimAx) ? eySimAx : ((isFinite(eySim) && !stAx && !tcAx) ? eySim : pick('Ey'));
     const p = {
       Fy0, FzNom, By, Cy: pick('Cy'), Ey,
       LS: Math.max(0.0, Math.min(1.0, pick('LS'))),   // LS 钳到 [0,1]，防负值/过大括高
       Cg: pick('Cg'),
-      /* S2：侧偏松弛长度（m），>0 才生效。σ = max(0.3, Ls) 与引擎/TPHYS 同式。 */
       Ls: pick('Ls', 0),
-      /* M8（2026-09-20）：载荷敏感性参考载荷 = 当前车型静轮载（mTotal·g/4）。
-         与 03-mechanism 的 US 梯度（按轴静载 Fzf0/2、Fzr0/2）同源同量级；
-         瞬态层是单胎模型，故取整车均值。缺 S 时退化为 FzNom。 */
       FzRef: (typeof S !== 'undefined' && S.mTotal > 0) ? (S.mTotal * 9.81 / 4) : FzNom,
-      // 相对【引擎缺省胎】归一的拓地力比例：未标定时 = 1，行为与路面 μ 语义不变
       gripScale: (Fy0 / FzNom) / (D.Fy0 / D.FzNom),
       Bx: By * 1.2                                    // 与 tire_mf.py fx() 的 b = By*1.2 同约定
     };
-    /* G23-P1b：峰值滑移量解析解（供 TCS / 制动阈值从轮胎推导，而不是硬编码）。
-       MF 峰值条件：sin(Cy·atan(arg)) = 1 ⇒ atan(arg) = π/(2Cy) ⇒ arg = tan(π/(2Cy))；
-       而 arg = s − Ey·(s − atan s)，对 s 单调递增 ⇒ 二分可解。
-       验证（G24 真实缺省胎 By=20, Cy=1.2, Ey=-0.5）：arg = tan(π/2.4) = 3.732，
-       解 1.5s − 0.5·atan(s) = 3.732 得 s_peak ≈ 2.901 ⇒
-         κ_peak = 2.901/Bx = 2.901/24 = 0.1209（12.1%，真实胎 8~15% ✓）
-         α_peak = atan(2.901/20) = 8.27°（真实光头胎 6~10° ✓）
-       Cy < 1 时无内部峰值（力渐近上升），退到大滑移量。按标定参数缓存。 */
-    /* M8：FzRef 必须进缓存键——它由 S.mTotal 导出，换车型/改质量后若不失效，
-       会继续沿用上一台车的参考载荷（载荷敏感性口径静默漂移）。 */
-    /* S2：Ls 进缓存键（同 FzRef 的理由——换胎/改标定后必须失效） */
-    const key = [p.By, p.Bx, p.Cy, p.Ey, p.FzNom, p.LS, p.Fy0, p.Cg, p.FzRef, p.Ls].join('|');
-    if (this._tpCacheKey === key && this._tpCache) return this._tpCache;
+    const key = [axKey || 'all', p.By, p.Bx, p.Cy, p.Ey, p.FzNom, p.LS, p.Fy0, p.Cg, p.FzRef, p.Ls].join('|');
+    if (axKey) {
+      if (!this._tpCacheAxle) this._tpCacheAxle = { front: null, rear: null };
+      if (!this._tpCacheKeyAxle) this._tpCacheKeyAxle = { front: null, rear: null };
+      if (this._tpCacheKeyAxle[axKey] === key && this._tpCacheAxle[axKey]) return this._tpCacheAxle[axKey];
+    } else if (this._tpCacheKey === key && this._tpCache) {
+      return this._tpCache;
+    }
     const argT = (p.Cy >= 1.0) ? Math.tan(Math.PI / (2 * p.Cy)) : Infinity;
     let sPeak = 3.0;
     if (isFinite(argT)) {
@@ -806,8 +1110,13 @@ class VehicleDynamics15DOF {
     p.sPeak = sPeak;
     p.kappaPeak = sPeak / p.Bx;          // 峰值驱动力对应的纵向滑移率
     p.alphaPeak = Math.atan(sPeak / p.By);   // 峰值侧向力对应的侧偏角（rad）
-    this._tpCacheKey = key;
-    this._tpCache = p;
+    if (axKey) {
+      this._tpCacheKeyAxle[axKey] = key;
+      this._tpCacheAxle[axKey] = p;
+    } else {
+      this._tpCacheKey = key;
+      this._tpCache = p;
+    }
     return p;
   }
 
@@ -827,9 +1136,9 @@ class VehicleDynamics15DOF {
      ★ 组合滑移保留旧架构的【归一化滑移量 + 方向分解】（已由赛车线回归验证），
        只修正标度：小滑移下 Fy ≈ −D·Cy·By·tanα ⇒ C_alpha = B·C·D，与引擎
        cornering_stiffness() 完全同式；且合力 hypot(Fx,Fy) ≤ D 恒成立（摩擦圆）。 */
-  magicFormula(Fz, alpha, kappa, mu_peak = 1.35, axleScale = 1) {
+  magicFormula(Fz, alpha, kappa, mu_peak = 1.35, axleScale = 1, axle = null) {
     if (Fz <= 1.0) return { Fx: 0, Fy: 0 };
-    const tp = this.resolveTireParams();
+    const tp = this.resolveTireParams(axle);
     // 载荷敏感性（Jensen 效应）：重载 μ 递减——载荷转移损失轴总拓地力、
     // 以及稳态不足转向梯度的轮胎侧根基。钳位与引擎 _d() 的 max(0.1, ...) 同式。
     // M8（2026-09-20）：参考载荷与 FzNom 分离——FzNom 管 μ 量级，FzRef 管
@@ -937,7 +1246,7 @@ class VehicleDynamics15DOF {
 
      开关：`S.tireEnvelope === false` 关闭（回到逐点接触 = 历史行为，逐位可比）。
      ═══════════════════════════════════════════════════════════════════════ */
-  _envelopeRoadZ(pathObj, x, y, dirX, dirY, Re, Fz0, kT, nProbe) {
+  _envelopeRoadZ(pathObj, x, y, dirX, dirY, Re, Fz0, kT, nProbe, branchPref = null) {
     const pen0 = Math.max(1e-4, Fz0 / Math.max(1, kT));
     const a0 = Math.sqrt(2 * Re * pen0);
     const L = Math.min(0.090, Math.max(0.020, 1.5 * a0));
@@ -947,7 +1256,7 @@ class VehicleDynamics15DOF {
       const t = (n === 1) ? 0 : (2 * i / (n - 1) - 1);   // −1 … +1
       const u = t * L;
       const wt = 0.5 * (1 + Math.cos(Math.PI * t));       // Hann 窗
-      const q = pathObj.getRoadElevation(x + dirX * u, y + dirY * u);
+      const q = pathObj.getRoadElevation(x + dirX * u, y + dirY * u, branchPref);
       const z = (q && isFinite(q.z_road)) ? q.z_road : 0;
       sum += wt * z;
       wsum += wt;
@@ -955,25 +1264,10 @@ class VehicleDynamics15DOF {
     return wsum > 0 ? sum / wsum : 0;
   }
 
-  step(ctrl, env, dt_sec) {
-    /* P0（M20）· 性能埋点：只做整数自增，不调 performance.now()，开销可忽略。
-       审计 R-1017 实测：物理 0.023 ms/子步（17 子步 ≈ 0.39 ms/帧），
-       **帧瓶颈是每 3 帧一次的 K&C 多体重建，不是物理** —— 埋点用来守住这个结论。 */
-    if (this._simStat) this._simStat.steps++;
-    const MAX_SUB_DT = 0.001; // 1000Hz Sub-stepping
-    let t_remain = Math.min(0.05, dt_sec);
-    const alpha_slope = env.grade || 0;
-    const cosA = Math.cos(alpha_slope);
-    const sinA = Math.sin(alpha_slope);
-    /* S3（M20）· ISO 8608 路面开关：env.roadIso = "A"~"H" 才启用；falsy ⇒ 恒 0。
-       ⚠ 用 `typeof isoProfileAtMm === 'function'` 特性探测（本文件可能被单独
-         加载的沙箱求值，硬调用会 ReferenceError —— M15b 教训）。 */
-    const _isoCls = env.roadIso || null;
-    const _isoOn = !!(_isoCls && typeof isoProfileAtMm === 'function');
-
+  _buildStepFrameConfig(ctrl, env) {
     const liveTune = (typeof SLOPE_STAGE !== 'undefined' && SLOPE_STAGE.active && SLOPE_STAGE.liveTuning)
       ? SLOPE_STAGE.liveTuning
-      : ((typeof CIRCUIT_STAGE !== 'undefined' && CIRCUIT_STAGE.liveTuning) ? CIRCUIT_STAGE.liveTuning : null);
+      : ((typeof CIRCUIT_STAGE !== 'undefined' && CIRCUIT_STAGE.active && CIRCUIT_STAGE.liveTuning) ? CIRCUIT_STAGE.liveTuning : null);
 
     const kfScale = liveTune ? (1.0 + (liveTune.k_f_pct || 0) / 100.0) : 1.0;
     const krScale = liveTune ? (1.0 + (liveTune.k_r_pct || 0) / 100.0) : 1.0;
@@ -983,79 +1277,79 @@ class VehicleDynamics15DOF {
     const Kw_R_eff = this.Kw_R * krScale;
     const Cw_F_eff = this.Cw_F * cfScale;
     const Cw_R_eff = this.Cw_R * crScale;
-    // P2b：压缩侧系数随同轴 liveTune 阻尼比例同乘（c_f/c_r_pct 是轴级调校）
     const CwB_F_eff = this.CwB_F * cfScale;
     const CwB_R_eff = this.CwB_R * crScale;
+    const defaultBias = (this.S && typeof this.S.brkF === 'number' && isFinite(this.S.brkF))
+      ? Math.max(0.25, Math.min(0.90, this.S.brkF)) : 0.58;
     const bbias_eff = (ctrl && ctrl.brakeBias != null) ? ctrl.brakeBias
-      : ((liveTune && liveTune.bbias != null) ? (liveTune.bbias / 100.0) : 0.58);
+      : ((liveTune && liveTune.bbias != null) ? (liveTune.bbias / 100.0) : defaultBias);
     const rideOffset = (liveTune && liveTune.ride_height_mm != null) ? (liveTune.ride_height_mm / 1000.0) : 0.0;
-    const mu_eff = (typeof CIRCUIT_STAGE !== 'undefined' && CIRCUIT_STAGE.mu) ? CIRCUIT_STAGE.mu : 1.35;
+    const mu_eff = (env && typeof env.mu === 'number' && isFinite(env.mu)) ? env.mu
+      : ((typeof CIRCUIT_STAGE !== 'undefined' && CIRCUIT_STAGE.mu) ? CIRCUIT_STAGE.mu : 1.35);
 
-    // G23-P1b：轮胎标定参数提到最前（制动扭矩与 TCS 阈值都要从它推导）。
-    // 每帧解析一次，内部按标定参数缓存；magicFormula 内部再调也只命中缓存。
-    const tpStep = this.resolveTireParams();
-
-    /* 制动扭矩上限。G23-P1b：旧实现硬编码 Fz0*1.45*Re —— 两个错：
-       (a) 1.45 > 干地 μ=1.35 ⇒ 全力制动【必然抱死】（1440 N·m vs 摩擦极限 1341 N·m）；
-       (b) 与路面 μ 无关 ⇒ 上了砾石（μ=0.78）仍按 1440 N·m 供给，瞬间锁死。
-       现改为从实际摩擦极限推导：μ_surface · gripScale · Fz0 · Re · BRAKE_CAP。
-       BRAKE_CAP=1.05 留 5% 余量：重刹可以抱死（真实，无 ABS），但不是必然；
-       且砾石上自动降到 813 N·m，与降低的拓地力匹配（直接影响 G21 出界后的物理表现）。 */
+    const tpF = this.resolveTireParams('front');
+    const tpR = this.resolveTireParams('rear');
+    const tpStep = tpF;
+    const tpAxle = { front: tpF, rear: tpR };
     const BRAKE_CAP = 1.05;
-    /* N2（2026-11-20）：与 magicFormula 的 D 口径保持一致——开 tireMuFromParams 时
-       制动上限也改用绝对口径 `(μ_eff/1.35)·(Fy0/FzNom)`，否则同一次标定在驱动/制动
-       两条链上被计成两个不同的量。 */
-    const _tireMuAbs = (tpStep.Fy0 > 0 && tpStep.FzNom > 0) ? tpStep.Fy0 / tpStep.FzNom : 1.35;
     const _useTireMuB = !!(this.S && this.S.tireMuFromParams === true);
-    const brakeMu = (_useTireMuB ? (mu_eff / 1.35) * _tireMuAbs : mu_eff * tpStep.gripScale) * BRAKE_CAP;
-    const maxBrakeTorqueF = brakeMu * this.Fz0_F * this.ReF;
-    const maxBrakeTorqueR = brakeMu * this.Fz0_R * this.ReR;
-    const drivePowerFactor = Math.min(1.0, (this.m / 1250) * 1.2);
-    
+    const _bMu = tpX => {
+      const mAbs = (tpX.Fy0 > 0 && tpX.FzNom > 0) ? tpX.Fy0 / tpX.FzNom : 1.35;
+      return (_useTireMuB ? (mu_eff / 1.35) * mAbs : mu_eff * tpX.gripScale) * BRAKE_CAP;
+    };
+    const maxBrakeTorqueF = _bMu(tpF) * this.Fz0_F * this.ReF;
+    const maxBrakeTorqueR = _bMu(tpR) * this.Fz0_R * this.ReR;
+    const absActiveMode = (ctrl && ctrl.abs !== undefined) ? !!ctrl.abs : !!(this.S && this.S.absEnabled);
+    const _dScale = (this.S && typeof this.S._driveScale === 'number' && isFinite(this.S._driveScale)) ? this.S._driveScale : 1.0;
+    const drivePowerFactor = Math.min(1.0, (this.m / 1250) * 1.2) * _dScale;
     const pathObj = (env && env.path) ? env.path : ((typeof CIRCUIT_STAGE !== "undefined" && CIRCUIT_STAGE.path) ? CIRCUIT_STAGE.path : null);
-    
-    // K&C Dynamic Derivatives (from multi-body geometry)
-    // G23：以下 4 个常数现仅作为【回退值】（LUT 缺失时），不再是唯一来源。
-    //     真正的 camber/toe 改为查用户自己解算出的 SIM.swF/swR 扫掠表（见下）。
-    const dCamber_dz_F = -0.038; // deg/mm (camber gain under bump)
-    const dCamber_dz_R = -0.026; // deg/mm
-    const dBumpSteer_dz_F = 0.012; // deg/mm (toe change under bump)
-    const dBumpSteer_dz_R = 0.007; // deg/mm
-    const staticCamber_F = -2.8, staticCamber_R = -1.8;   // deg（回退用）
 
-    /* ── G23 K&C 接线：camber / toe 直接查扫掠 LUT ────────────────────
-       旧实现用 4 个硬编码梯度常数 + 2 个硬编码静态外倾，完全绕开了
-       SIM.swF/swR —— 那是 runSweep() 对用户真实多体几何逐行程解算出的
-       cam/toe/mr/kw/rcH 表。后果：重设整套双叉臂硬点，车在赛道上的行为
-       几乎不变（实测：两套不同几何的引擎跑 300 步，Δψ/Δv/Δcamber 均为 0）。
-
-       ★ 行程口径三处一致（已核对）：
-         step() 的 tr_w(m)×1000  ==  runSweep 的 tr(mm)  ==
-         渲染层 driveTo(SIM.FR, z0F + tr.FR*1000, ...) 的同一个量。
-       ★ 侧别约定：扫掠表跑的是【右角】（SIM.FR/SIM.RR）。镜像几何下左右轮
-         camber 数值相同（都上端内倾），故两侧共用 cam；toe 沿用既有的
-         (left?+1:-1) 侧别符号，不改动已验证的符号约定（镜像对称性由
-         engine/tests/test_mirror_symmetry.py 把关）。
-       ★ toe 取【相对零行程的增量】toe(tr)-toe(0)，保持旧实现“tr=0 时 bump
-         steer 贡献为 0”的语义，静态 toe 仍由设计值决定，不在此重复计入。
-       ★ 回退：LUT 为 null / rows<2 / 缺列 / 非有限，或 sampleSweep 不可用（早期
-         启动、未 rebuild）时，逐项回退到原线性化常数，保证不崩不出 NaN。 */
+    const dCamber_dz_F = -0.038, dCamber_dz_R = -0.026;
+    const dBumpSteer_dz_F = 0.012, dBumpSteer_dz_R = 0.007;
+    const staticCamber_F = -2.8, staticCamber_R = -1.8;
     const kcLutOK = sw => !!(sw && sw.rows && sw.rows.length >= 2);
     const swF = (this.SIM && kcLutOK(this.SIM.swF)) ? this.SIM.swF : null;
     const swR = (this.SIM && kcLutOK(this.SIM.swR)) ? this.SIM.swR : null;
     const canLut = (typeof sampleSweep === 'function');
     const lutF = canLut && swF, lutR = canLut && swR;
-    // 零行程 toe 基准（每帧取一次即可，LUT 在帧内不变）
+
+    /* Phase 3.1：SVIC Anti-Dive / Anti-Squat 与 FVIC RC Jacking 几何切线读取（无 SIM 上下文时优雅为 0） */
+    const geomReactionOn = !(this.S && this.S.geomReaction === false) && !!(this.SIM && (this.SIM.mFR || swF));
+    const clampG = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+    let tanAntiF = 0, tanAntiR = 0, zrcF = 0, zrcR = 0;
+    if (geomReactionOn) {
+      const mFR = this.SIM.mFR, mRR = this.SIM.mRR;
+      if (mFR && Array.isArray(mFR.svic) && Array.isArray(mFR.cp)) {
+        const dy = mFR.cp[1] - mFR.svic[0], dzz = mFR.svic[1] - mFR.cp[2];
+        if (Math.abs(dy) > 10) tanAntiF = clampG(dzz / dy, -0.35, 0.50);
+      } else {
+        const af = lutF ? sampleSweep(swF, 0, 'anti') : (mFR && mFR.anti);
+        if (typeof af === 'number' && isFinite(af)) {
+          tanAntiF = clampG((af / 100.0) / Math.max(0.20, defaultBias) * (this.h_cg / this.wb), -0.35, 0.50);
+        }
+      }
+      if (mRR && Array.isArray(mRR.svic) && Array.isArray(mRR.cp) && Array.isArray(mRR.wc)) {
+        const dy = mRR.svic[0] - mRR.cp[1], dzz = mRR.svic[1] - mRR.wc[2];
+        if (Math.abs(dy) > 10) tanAntiR = clampG(dzz / dy, -0.35, 0.50);
+      } else {
+        const ar = lutR ? sampleSweep(swR, 0, 'anti') : (mRR && mRR.anti);
+        if (typeof ar === 'number' && isFinite(ar)) {
+          tanAntiR = clampG((ar / 100.0) * (this.h_cg / this.wb), -0.35, 0.50);
+        }
+      }
+      const rcFmm = lutF ? sampleSweep(swF, 0, 'rcH') : (mFR && mFR.rcH);
+      const rcRmm = lutR ? sampleSweep(swR, 0, 'rcH') : (mRR && mRR.rcH);
+      zrcF = (typeof rcFmm === 'number' && isFinite(rcFmm)) ? clampG(rcFmm / 1000.0, 0, 0.30) : 0;
+      zrcR = (typeof rcRmm === 'number' && isFinite(rcRmm)) ? clampG(rcRmm / 1000.0, 0, 0.30) : 0;
+    }
     const toe0_F = lutF ? sampleSweep(swF, 0, 'toe') : null;
     const toe0_R = lutR ? sampleSweep(swR, 0, 'toe') : null;
-    /* 查表 + 逐项回退。tr_mm 为该轮当前行程（正=压缩）。 */
     const kcCamber = (isFront, tr_mm) => {
       if (isFront ? lutF : lutR) {
         const c = sampleSweep(isFront ? swF : swR, tr_mm, 'cam');
         if (c !== null && isFinite(c)) return c;
       }
-      return (isFront ? staticCamber_F : staticCamber_R)
-           + (isFront ? dCamber_dz_F : dCamber_dz_R) * tr_mm;
+      return (isFront ? staticCamber_F : staticCamber_R) + (isFront ? dCamber_dz_F : dCamber_dz_R) * tr_mm;
     };
     const kcToeDelta = (isFront, tr_mm) => {
       if (isFront ? lutF : lutR) {
@@ -1065,26 +1359,14 @@ class VehicleDynamics15DOF {
       }
       return (isFront ? dBumpSteer_dz_F : dBumpSteer_dz_R) * tr_mm;
     };
-    // G23-P1b：本帧的轮胎标定参数已在函数开头解析（tpStep），此处不再重复。
-    
+
     const wheels = [
-      { id: 'FL', x: -this.tF/2.0, y: this.a,  Re: this.ReF, axle: 'front', side: 'left',  Fz0: this.Fz0_F },
-      { id: 'FR', x: this.tF/2.0,  y: this.a,  Re: this.ReF, axle: 'front', side: 'right', Fz0: this.Fz0_F },
-      { id: 'RL', x: -this.tR/2.0, y: -this.b, Re: this.ReR, axle: 'rear',  side: 'left',  Fz0: this.Fz0_R },
-      { id: 'RR', x: this.tR/2.0,  y: -this.b, Re: this.ReR, axle: 'rear',  side: 'right', Fz0: this.Fz0_R }
+      { id: 'FL', x: -this.tF / 2.0, y: this.a,  Re: this.ReF, axle: 'front', side: 'left',  Fz0: this.Fz0_F },
+      { id: 'FR', x: this.tF / 2.0,  y: this.a,  Re: this.ReF, axle: 'front', side: 'right', Fz0: this.Fz0_F },
+      { id: 'RL', x: -this.tR / 2.0, y: -this.b, Re: this.ReR, axle: 'rear',  side: 'left',  Fz0: this.Fz0_R },
+      { id: 'RR', x: this.tR / 2.0,  y: -this.b, Re: this.ReR, axle: 'rear',  side: 'right', Fz0: this.Fz0_R }
     ];
-    
-    // ── P2b（2026-09-02）：四象限减振器 ─────────────────────────────────────
-    // 旧实现单系数单拐点：压缩/回弹共用 Cw（源自回弹 cR），一个 0.16 m/s 拐点后
-    // 斜率 ×0.38 —— cB（UI BUMP DAMP）编辑不生效，压缩/回弹方向特性失真。
-    // 现按真实减振器方向特性分四象限（压缩低速/压缩高速/回弹低速/回弹高速）：
-    //   · 压缩（dtr>0 轮跳上行）：系数 C_b，拐点 vkB（缺省 0.13 m/s——路缘/冲击
-    //     更快 blow-off 泄压）；低速段线性 C_b·v，高速段斜率 ×BLOW
-    //   · 回弹（dtr<0 轮跳下行）：系数 C_r，拐点 vkR（缺省 0.18 m/s——车身回弹
-    //     吸振主区更宽）；同式 blow-off
-    // BLOW=0.38 沿用旧 blow-off 斜率；拐点支持轴级标定覆盖
-    // S.front/rear.vkB、vkR（m/s；缺省 0.13/0.18）。低速线性段精确可解析，
-    // 高速 blow-off 防驻波与悬挂击穿（test_p2b_damper.js 按此锚斜率比 0.38）。
+
     const BLOW = 0.38;
     const dk = (ax, key, d) => {
       const o = (ax && ax[key]) !== undefined ? ax[key] : NaN;
@@ -1095,774 +1377,685 @@ class VehicleDynamics15DOF {
     const vkB_R = dk(rAx, 'vkB', 0.13), vkR_R = dk(rAx, 'vkR', 0.18);
     const calcDamper = (C_b, C_r, vkB, vkR, dtr) => {
       const v = Math.abs(dtr);
-      if (dtr >= 0) {   // 压缩象限：正力（增载）
-        return (v <= vkB) ? C_b * dtr : C_b * vkB + C_b * BLOW * (v - vkB);
-      }
-      // 回弹象限：负力（减载）
+      if (dtr >= 0) return (v <= vkB) ? C_b * dtr : C_b * vkB + C_b * BLOW * (v - vkB);
       return (v <= vkR) ? C_r * dtr : -(C_r * vkR + C_r * BLOW * (v - vkR));
     };
 
-    while(t_remain > 0) {
-      const dt = Math.min(MAX_SUB_DT, t_remain);
-      if (this._simStat) this._simStat.subSteps++;
-      const st = this.state;
-      /* 子步快照：供子步末的发散兜底回退用（浅拷贝即可，state 全是标量）。 */
-      this._stateSnap = Object.assign({}, st);
-      /* S3：累积行驶距离放在**本子步路面计算之前**，使 `telemetry.z_road` 与
-         `_roadS` 严格对应（否则会有一子步偏移，审计对不上）。带符号：倒车时回退。 */
-      if (_isoOn) this._roadS += st.u * dt;
-      const cPsi = Math.cos(st.psi), sPsi = Math.sin(st.psi);
-      
-      // 1. Evaluate Individual 4-Wheel Contact Patch Position, Road Kerb Elevation & K&C Kinematics
-      const wheelStates = {};
-      let numWheelsAirborne = 0;
-      /* S6（M20）：转向指令 → 实际齿条位置（一阶滞后，解析精确指数）。
-         τ=0 时直接跟随（缺省，逐位兼容）。推进放子步开头 ⇒ 本子步的轮循环
-         立刻使用新值，滞后量恰为一个子步，语义清晰。 */
-      const _steerCmd = (typeof ctrl.steer === 'number' && isFinite(ctrl.steer)) ? ctrl.steer : 0.0;
-      if (this.steerTau > 0) {
-        this.steerActual += (_steerCmd - this.steerActual) * (1.0 - Math.exp(-dt / this.steerTau));
-      } else {
-        this.steerActual = _steerCmd;
+    const _isoCls = env.roadIso || null;
+    const _isoOn = !!(_isoCls && typeof isoProfileAtMm === 'function');
+
+    return {
+      liveTune, Kw_F_eff, Kw_R_eff, Cw_F_eff, Cw_R_eff, CwB_F_eff, CwB_R_eff,
+      bbias_eff, rideOffset, mu_eff, tpStep, tpAxle, maxBrakeTorqueF, maxBrakeTorqueR, absActiveMode,
+      tanAntiF, tanAntiR, zrcF, zrcR, geomReactionOn,
+      drivePowerFactor, pathObj, kcCamber, kcToeDelta, wheels,
+      vkB_F, vkR_F, vkB_R, vkR_R, calcDamper, _isoCls, _isoOn,
+      branchPref: (env && env.branchPref) ? env.branchPref : null,
+      normalG: (env && typeof env.normalG === 'number' && isFinite(env.normalG)) ? env.normalG : null
+    };
+  }
+
+  _evalWheelGeometryAndTravel(st, f, env, dt, cPsi, sPsi) {
+    const wheelStates = {};
+    let numWheelsAirborne = 0;
+    const _limM = (v) => (v !== undefined && v !== null && isFinite(v) && Math.abs(v) > 1e-6) ? Math.abs(v) / 1000 : null;
+    const _trMaxM = _limM(this.S && this.S.trMax), _trMinM = _limM(this.S && this.S.trMin);
+
+    for (const w of f.wheels) {
+      const X_w = st.X - w.y * sPsi + w.x * cPsi;
+      const Y_w = st.Y + w.y * cPsi + w.x * sPsi;
+      if (this._simStat) this._simStat.roadQueries++;
+      const rInfo = f.pathObj ? f.pathObj.getRoadElevation(X_w, Y_w, f.branchPref) : { z_road: 0, isKerb: false, mu: f.mu_eff };
+
+      let z_iso = 0;
+      if (f._isoOn && typeof isoProfileAtMm === 'function') {
+        const sW = this._roadS - (w.axle === 'rear' ? this.wb : 0.0);
+        z_iso = isoProfileAtMm(sW, f._isoCls) / 1000.0;
       }
-      /* S4（M20，2026-10-17）· 阿克曼转向几何：左右前轮不再共用同一个 δ。
-         每子步算一次（不随轮变），结果 {left, right} 供下方轮循环取用。 */
-      const _ack = this.ackermann(this.steerActual * Math.PI / 180.0);
-
-      for (const w of wheels) {
-        const X_w = st.X - w.y * sPsi + w.x * cPsi;
-        const Y_w = st.Y + w.y * cPsi + w.x * sPsi;
-        
-        if (this._simStat) this._simStat.roadQueries++;
-        const rInfo = pathObj ? pathObj.getRoadElevation(X_w, Y_w) : { z_road: 0, isKerb: false, mu: mu_eff };
-        /* S3（M20）· ISO 8608 随机路面（可选）。
-           开关：`env.roadIso` 给等级字符串（"A"~"H"）才启用；未给 ⇒ 恒 0
-           ⇒ **缺省逐位不变**（三处舞台调用点现均不传）。
-           后轴取 `s − wb`（同一条路，后轴经过前轴 wb 之前碾压过的位置）——
-           比台架的"时间延迟 L/v"更严格，后者隐含匀速假设。 */
-        let z_iso = 0;
-        if (_isoOn && typeof isoProfileAtMm === 'function') {
-          const sW = this._roadS - (w.axle === 'rear' ? this.wb : 0.0);
-          z_iso = isoProfileAtMm(sW, _isoCls) / 1000.0;   /* mm → m */
-        }
-        /* 2026-11-19（Phase C · 4-Post ride 台）：`env.rig[id]` 给该轮**绝对**路面高度（m）
-           ⇒ 直接顶替 path/ISO/bumpNoise —— 台架的路面就是这四路信号本身，
-           可以各轮独立给相位（真 4-Post），这是 2D path 表达不了的。
-           未给 ⇒ 完全走旧路径，逐位不变。 */
-        const z_rig = (env && env.rig && typeof env.rig[w.id] === 'number') ? env.rig[w.id] : null;
-        /* ★ 2026-11-20 · 轮胎包络：把"点接触"换成"刚性环包络"的有效路面。
-           只作用于 path 高程（跳台/路肩/减速坎/坑洞），不作用于 ISO 随机路面
-           与 bumpNoise（那两者本来就是按弧长/噪声给的，包络留待后续统一）。
-           台架（env.rig）优先，包络不参与。 */
-        let z_path = (rInfo.z_road || 0);
-        if (z_rig === null && this.tireEnvelope && pathObj) {
-          z_path = this._envelopeRoadZ(
-            pathObj, X_w, Y_w, -sPsi, cPsi, w.Re, w.Fz0,
-            (w.axle === 'front' ? this.kT_f : this.kT_r), this.envelopeProbes);
-        }
-        const z_road_w = (z_rig !== null) ? z_rig
-          : (z_path + z_iso + (env.bumpNoise || 0));
-        const mu_w = (rInfo.mu !== undefined ? rInfo.mu : mu_eff);
-        
-        // Chassis corner vertical displacement & velocity (+X right, +Y forward)
-        const z_corner = st.Z + rideOffset + w.y * st.theta - w.x * st.phi;
-        const dz_corner = st.w + w.y * st.q - w.x * st.p;
-        
-        const _limM = (v) => (v !== undefined && v !== null && isFinite(v) && Math.abs(v) > 1e-6)
-          ? Math.abs(v) / 1000 : null;
-        const _trMaxM = _limM(this.S && this.S.trMax), _trMinM = _limM(this.S && this.S.trMin);
-        const maxDroop = (_trMinM !== null) ? _trMinM : (w.axle === 'front' ? 0.080 : 0.090);
-        const maxBumpStop = (_trMaxM !== null) ? _trMaxM : (w.axle === 'front' ? 0.055 : 0.065);
-        const isAirborne = (z_corner - maxDroop > z_road_w);
-        if (isAirborne) numWheelsAirborne++;
-
-        let tr_w, dtr_w, Fz_tire_w = 0;
-        let _dzRoadValue = 0;                   // 路面法向速度（供积分后的接触力重算）
-        if (this.wheelDof) {
-          /* ── S13：真簧下质量路径 ──────────────────────────────────────────
-             zw = 轮胎**接地点**高度（状态），z_road = 路面高度。
-             轮胎穿透 pen = z_road − zw（正 = 压），接触力同台架
-             （04-dynamics.js:138-144）：F = kT·pen + cT·(ż_road − ż_w)，只压不拉。
-             悬挂行程改为 **tr = zw − z_corner**（簧下相对车身向上 = 压缩）。
-             ⚠ 首次进入时按静平衡预压缩初始化 zw = z_road − Fz0/kT，
-               否则开局 F_tire=0 ≠ 静载 ⇒ 车会先坠落再弹回（假瞬态）。 */
-          const _kT = (w.axle === 'front') ? this.kT_f : this.kT_r;
-          const _cT = (w.axle === 'front') ? this.cT_f : this.cT_r;
-          if (!this._zwInit) {
-            const _Fz0 = (w.axle === 'front') ? this.Fz0_F : this.Fz0_R;
-            this.zw[w.id] = z_road_w - _Fz0 / _kT;   // 预压缩
-            this._zRoadPrev[w.id] = z_road_w;
-          }
-          const _dzRoad = dt > 0 ? (z_road_w - this._zRoadPrev[w.id]) / dt : 0;
-          this._zRoadPrev[w.id] = z_road_w;
-          _dzRoadValue = _dzRoad;
-          const pen = z_road_w - this.zw[w.id];
-          if (pen > 0) {
-            Fz_tire_w = _kT * pen + _cT * (_dzRoad - this.vzw[w.id]);
-            if (Fz_tire_w < 0) Fz_tire_w = 0;      // 轮胎只压不拉 ⇒ 天然表达离地
-          }
-          tr_w = this.zw[w.id] - z_corner;
-          dtr_w = this.vzw[w.id] - dz_corner;
-          /* 悬挂伸长限位（droop）：tr 不得小于 −maxDroop，撞限位则停住相对速度 */
-          if (tr_w < -maxDroop) {
-            this.zw[w.id] = z_corner - maxDroop;
-            if (this.vzw[w.id] < dz_corner) this.vzw[w.id] = dz_corner;
-            tr_w = -maxDroop;
-            dtr_w = this.vzw[w.id] - dz_corner;
-          }
-          /* ★ 2026-11-20 修「飞坡落地被弹飞、随后 NaN 卡死」的根因之一：
-             **压缩侧同样必须有硬限位**。此前只限 droop，压缩侧不限 ⇒ 车身在
-             空中低头（起跳后前轴先离地、俯仰角速度 ~0.7 rad/s）时，前角点比
-             轮心下坠更快，tr 会无界增长（实测 364 mm，物理上不可能）。
-             tr 一旦长到几百 mm，缓冲块的二次项就把力打到 4e6 N 量级，
-             一步内把车身打飞、把 12 kg 簧下打到 −115 m/s ⇒ 不可恢复。
-             物理依据：knuckle 撞上车架后行程就到底了，几何上不可能再压。
-             允许压缩到 maxBumpStop + 30 mm 是缓冲块自身的可压行程
-             （实车缓冲块 20~40 mm），越过即按硬限位处理。 */
-          const _trCompMax = maxBumpStop + 0.030;
-          if (tr_w > _trCompMax) {
-            this.zw[w.id] = z_corner + _trCompMax;
-            if (this.vzw[w.id] > dz_corner) this.vzw[w.id] = dz_corner;
-            tr_w = _trCompMax;
-            dtr_w = this.vzw[w.id] - dz_corner;
-          }
-        } else if (isAirborne) {
-          tr_w = -maxDroop;
-          dtr_w = 0;
-        } else {
-          tr_w = -(z_corner - z_road_w);
-          dtr_w = -dz_corner;
-        }
-        
-        let F_bumpstop = 0;
-        if (tr_w > maxBumpStop) {
-          const excess = tr_w - maxBumpStop;
-          const Kw_cur = (w.axle === 'front' ? Kw_F_eff : Kw_R_eff);
-          /* S5（M20，2026-10-17）· 缓冲块刚度独立参数化（**通道先建，标定待办**）。
-             旧式 `Kw_cur * (...)` 把缓冲块刚度**寄生在轮端弹簧刚度**上 ⇒ 调主弹簧
-             刚度会连带改缓冲块特性（两个物理环节耦合，无法独立调校；而缓冲块是
-             压缩行程末端的主角，实车是两个独立零件）。
-             新：优先取轴级 `kBSNm`（N/m）；未提供 ⇒ 回退 Kw_cur ⇒ **数值逐位不变**。
-             ⚠⚠ 单位陷阱（本轮实踩）：预设里已有 `S.kBS = 1000`，但那是**台架口径**
-               （04-dynamics.js 用 mm 制 + FS 缩放，kBS 单位 N/mm）。直接当 N/m 用
-               会得到 1e6 N/m ⇒ excess=10mm 时输出 **10 吨**力（比 Kw_cur 大 30 倍）。
-               故**刻意不用** S.kBS，另起字段名 kBSNm 避免两套口径互相污染。
-             ⚠ 行程阈值 maxBumpStop 仍硬编码 0.055/0.065 m —— 与预设 `S.bsU`
-               （limF[1]，mm，机构限位）语义不同（缓冲块起点 vs 机构行程极限），
-               对齐属独立项，此处不动，登记待办。 */
-          const _axS = (w.axle === 'front') ? this.S.front : this.S.rear;
-          const _kBSnm = _axS ? _axS.kBSNm : undefined;
-          const kBS_eff = (typeof _kBSnm === 'number' && isFinite(_kBSnm) && _kBSnm > 0)
-            ? _kBSnm : Kw_cur;
-          F_bumpstop = kBS_eff * (excess * 8.0 + excess * excess * 200.0);
-          /* ★ 2026-11-20：缓冲块力**必须有物理上限**。
-             二次项 `excess²·200` 是为"渐进硬化"设计的，但它没有上限——
-             一旦 excess 异常（例如上面的压缩行程 bug，或未来任何数值意外），
-             力会指数级放大并瞬间摧毁整个状态。
-             实车缓冲块是弹性体，压到底后由**车架硬点**接力，力不会无限增长；
-             取 8× 该角静载作为上限（FSAE 实车触底冲击的合理量级）。
-             正常底盘点冲击（excess≈5~15mm）时本上限不触发 ⇒ 既有标定不变。 */
-          const _FzCorner0 = (w.axle === 'front') ? this.Fz0_F : this.Fz0_R;
-          const _FbsCap = 8.0 * Math.max(1.0, _FzCorner0);
-          if (F_bumpstop > _FbsCap) F_bumpstop = _FbsCap;
-          if (typeof SLOPE_STAGE !== 'undefined' && SLOPE_STAGE.active && SLOPE_STAGE.stats) {
-            SLOPE_STAGE.stats.bottomOutCount[w.id] = (SLOPE_STAGE.stats.bottomOutCount[w.id] || 0) + 1;
-          }
-        }
-
-        // K&C Dynamic Camber & Bump Steer
-        // G23：改为查用户的扫掠 LUT（kcCamber / kcToeDelta 内部自带逐项回退）。
-        const tr_mm = tr_w * 1000.0;
-        const isFrontAxle = (w.axle === 'front');
-        const camber_deg = kcCamber(isFrontAxle, tr_mm);
-        const bump_steer_rad = (w.side === 'left' ? 1.0 : -1.0) * kcToeDelta(isFrontAxle, tr_mm) * (Math.PI / 180.0);
-        
-        wheelStates[w.id] = {
-          z_road: z_road_w,
-          dzRoad: (this.wheelDof ? _dzRoadValue : 0),
-          /* 4-Post 台架轮（env.rig 给定位移）：接触力链重排/落地冲量对台架不适用 */
-          isRig: (z_rig !== null),
-          isKerb: rInfo.isKerb,
-          isBump: rInfo.isBump,
-          isPothole: rInfo.isPothole,
-          isAirborne: isAirborne,
-          /* S13：真实轮胎接触力（穿透量模型）。wheelDof 关闭时恒 0（不被消费）。 */
-          Fz_tire: Fz_tire_w,
-          F_bumpstop: F_bumpstop,
-          mu: mu_w,
-          tr: tr_w,
-          dtr: dtr_w,
-          camber_rad: camber_deg * (Math.PI / 180.0),
-          camber_deg: camber_deg,
-          bump_steer_rad: bump_steer_rad
-        };
+      const z_rig = (env && env.rig && typeof env.rig[w.id] === 'number') ? env.rig[w.id] : null;
+      let z_path = (rInfo.z_road || 0);
+      if (z_rig === null && this.tireEnvelope && f.pathObj) {
+        z_path = this._envelopeRoadZ(
+          f.pathObj, X_w, Y_w, -sPsi, cPsi, w.Re, w.Fz0,
+          (w.axle === 'front' ? this.kT_f : this.kT_r), this.envelopeProbes, f.branchPref);
       }
-      
-      // 2. Suspension Normal Loads Fz and Anti-Roll Bar Load Transfer
-      const tr_FL = wheelStates.FL.tr, dtr_FL = wheelStates.FL.dtr;
-      const tr_FR = wheelStates.FR.tr, dtr_FR = wheelStates.FR.dtr;
-      const tr_RL = wheelStates.RL.tr, dtr_RL = wheelStates.RL.dtr;
-      const tr_RR = wheelStates.RR.tr, dtr_RR = wheelStates.RR.dtr;
-      
-      const arbF_mult = liveTune ? (1.0 + (liveTune.arb_f_pct || 0) / 100.0) : 1.0;
-      const arbR_mult = liveTune ? (1.0 + (liveTune.arb_r_pct || 0) / 100.0) : 1.0;
-      /* 2026-11-19（P35 统一）：刚度来自构造期算好的物理值（管扭转公式），
-         此处只乘 liveTune 的实时调整倍率。 */
-      const K_arb_F = this.K_arb_F * arbF_mult;
-      const K_arb_R = this.K_arb_R * arbR_mult;
-      const F_arb_F = K_arb_F * (tr_FL - tr_FR);
-      const F_arb_R = K_arb_R * (tr_RL - tr_RR);
-      
-      /* A4（2026-11-19）：S13 打开时车身只承担**簧载**重量，弹簧预压随之改为簧载口径；
-         轮胎额定载荷 Fz0_* 仍是**总**载荷（接触力 = 簧载/4 + mU·g）。关闭时逐位不变。 */
-      const Fz0_F_slope = (this.wheelDof ? this.FzSprF : this.Fz0_F) * cosA;
-      const Fz0_R_slope = (this.wheelDof ? this.FzSprR : this.Fz0_R) * cosA;
-      
-      /* 2026-11-19：阻尼力单独暴露（telemetry.Fdamp）。
-         动机：S13 转正后 telemetry.Fz 是**轮胎接触力**，不再是悬挂力；
-         阻尼器接线测试若继续用 Fz 差分会被轮胎柔度吃掉（实测 Δ≡0）。 */
-      const Fd_FL = calcDamper(CwB_F_eff, Cw_F_eff, vkB_F, vkR_F, dtr_FL);
-      const Fd_FR = calcDamper(CwB_F_eff, Cw_F_eff, vkB_F, vkR_F, dtr_FR);
-      const Fd_RL = calcDamper(CwB_R_eff, Cw_R_eff, vkB_R, vkR_R, dtr_RL);
-      const Fd_RR = calcDamper(CwB_R_eff, Cw_R_eff, vkB_R, vkR_R, dtr_RR);
-      const Fz_FL = wheelStates.FL.isAirborne ? 0.0 : Math.max(0.0, Fz0_F_slope + Kw_F_eff * tr_FL + Fd_FL + F_arb_F + wheelStates.FL.F_bumpstop);
-      const Fz_FR = wheelStates.FR.isAirborne ? 0.0 : Math.max(0.0, Fz0_F_slope + Kw_F_eff * tr_FR + Fd_FR - F_arb_F + wheelStates.FR.F_bumpstop);
-      const Fz_RL = wheelStates.RL.isAirborne ? 0.0 : Math.max(0.0, Fz0_R_slope + Kw_R_eff * tr_RL + Fd_RL + F_arb_R + wheelStates.RL.F_bumpstop);
-      const Fz_RR = wheelStates.RR.isAirborne ? 0.0 : Math.max(0.0, Fz0_R_slope + Kw_R_eff * tr_RR + Fd_RR - F_arb_R + wheelStates.RR.F_bumpstop);
-      const Fdamp = { FL: Fd_FL, FR: Fd_FR, RL: Fd_RL, RR: Fd_RR };
-      
-      const F_susp = { FL: Fz_FL, FR: Fz_FR, RL: Fz_RL, RR: Fz_RR };
+      const z_road_w = (z_rig !== null) ? z_rig : (z_path + z_iso + (env.bumpNoise || 0));
+      const mu_w = (rInfo.mu !== undefined ? rInfo.mu : f.mu_eff);
 
-      /* S13：车身受**悬挂力**，轮胎模型受**接触力**（真 15-DOF 下两者不再相等）。
-         关闭 wheelDof 时 FzContact ≡ F_susp ⇒ 逐位兼容。 */
-      const FzContact = this.wheelDof
-        ? { FL: wheelStates.FL.Fz_tire, FR: wheelStates.FR.Fz_tire,
-            RL: wheelStates.RL.Fz_tire, RR: wheelStates.RR.Fz_tire }
-        : F_susp;
+      const z_corner = st.Z + f.rideOffset + w.y * st.theta - w.x * st.phi;
+      const dz_corner = st.w + w.y * st.q - w.x * st.p;
+      const maxDroop = (_trMinM !== null) ? _trMinM : (w.axle === 'front' ? 0.080 : 0.090);
+      const maxBumpStop = (_trMaxM !== null) ? _trMaxM : (w.axle === 'front' ? 0.055 : 0.065);
+      const isAirborne = (z_corner - maxDroop > z_road_w);
+      if (isAirborne) numWheelsAirborne++;
+
+      let tr_w, dtr_w, Fz_tire_w = 0, _dzRoadValue = 0;
       if (this.wheelDof) {
-        /* 簧下质量垂向积分：mU·azw = F_tire − F_susp。
-           这是"10~16 Hz 轮跳模态"的来源；轮胎只压不拉 ⇒ 离地时 F_tire=0，
-           簧下在悬挂力作用下回落，直到重新接触（天然表达车轮脱开路面）。 */
-        for (const w of wheels) {
-          const mU = (w.axle === 'front') ? this.mU_f : this.mU_r;
-          /* A4：簧下质量也要**承重**（旧式漏了 mU·g，簧下只有惯性没有重力）。
-             静平衡时 F_tire = F_susp + mU·g ⇒ 四角接触力之和 = mTotal·g（守恒不变）。 */
-          const a = (FzContact[w.id] - F_susp[w.id] - mU * 9.81) / mU;
-          this.vzw[w.id] += a * dt;
-          /* ★ 2026-11-20：轮心垂向速度**物理上限**。
-             落地瞬间轮胎按穿透量给出 kN 级力，作用在 12 kg 簧下上 ⇒ 一步内就能把
-             轮心打到 ±100 m/s（不物理）。而该速度经 dtr 进入阻尼器，会把同等量级
-             的冲击力回灌到车身，造成"落地弹飞 + 翻滚"。
-             实车就算 1 m 跌落也只有 4.4 m/s；取 8 m/s 是宽裕上限，
-             正常工况（含过坎、四立柱）永不触发 ⇒ 既有标定不变。 */
-          const _vzwCap = 8.0;
-          if (!isFinite(this.vzw[w.id])) this.vzw[w.id] = 0.0;
-          else if (this.vzw[w.id] > _vzwCap) this.vzw[w.id] = _vzwCap;
-          else if (this.vzw[w.id] < -_vzwCap) this.vzw[w.id] = -_vzwCap;
-          this.zw[w.id] += this.vzw[w.id] * dt;
-          if (!isFinite(this.zw[w.id])) this.zw[w.id] = 0.0;
+        const _kT = (w.axle === 'front') ? this.kT_f : this.kT_r;
+        const _cT = (w.axle === 'front') ? this.cT_f : this.cT_r;
+        if (!this._zwInit) {
+          const _Fz0 = (w.axle === 'front') ? this.Fz0_F : this.Fz0_R;
+          this.zw[w.id] = z_road_w - _Fz0 / _kT;
+          this._zRoadPrev[w.id] = z_road_w;
         }
-        this._zwInit = true;
+        const _dzRoad = dt > 0 ? (z_road_w - this._zRoadPrev[w.id]) / dt : 0;
+        this._zRoadPrev[w.id] = z_road_w;
+        _dzRoadValue = _dzRoad;
+        const pen = z_road_w - this.zw[w.id];
+        if (pen > 0) {
+          Fz_tire_w = _kT * pen + _cT * (_dzRoad - this.vzw[w.id]);
+          if (Fz_tire_w < 0) Fz_tire_w = 0;
+        }
+        tr_w = this.zw[w.id] - z_corner;
+        dtr_w = this.vzw[w.id] - dz_corner;
+        if (tr_w < -maxDroop) {
+          this.zw[w.id] = z_corner - maxDroop;
+          if (this.vzw[w.id] < dz_corner) this.vzw[w.id] = dz_corner;
+          tr_w = -maxDroop;
+          dtr_w = this.vzw[w.id] - dz_corner;
+        }
+        const _trCompMax = maxBumpStop + 0.030;
+        if (tr_w > _trCompMax) {
+          this.zw[w.id] = z_corner + _trCompMax;
+          if (this.vzw[w.id] > dz_corner) this.vzw[w.id] = dz_corner;
+          tr_w = _trCompMax;
+          dtr_w = this.vzw[w.id] - dz_corner;
+        }
+      } else if (isAirborne) {
+        tr_w = -maxDroop;
+        dtr_w = 0;
+      } else {
+        tr_w = -(z_corner - z_road_w);
+        dtr_w = -dz_corner;
+      }
 
-        /* ★ 2026-11-20 · 轮胎压缩物理上限（bottoms out）。
-           轮胎不是弹簧：压缩到胎壁高度就到底了，不会无限穿透。旧模型没有上限，
-           落地时穿透量可到 100+ mm（实测 117 mm，超过 R=230 mm 的侧壁高度），
-           接触力随之到 20 kN 级，再经 Fx/Fy 放大成纵向冲量 —— 这是 dt 不收敛的源头。
-           取 penMax = 0.28·Re（FSAE 胎约 64 mm）作为胎壁压死极限：穿透到限值后
-           轮心跟着路面上移、法向相对速度归零（完全非弹性），多余动能交给阻尼器。 */
-        for (const w of wheels) {
-          /* ⚠ 4-Post 台架（env.rig 直接给该轮路面位移）不属于"车辆落地"语义：
-             台架的路面就是给定的信号，这里的落地冲量/穿透上限会改变台架的高频响应
-             （实测让 stability_audit 的 dt=4ms RMS 偏差从 2.75% 恶化到 37.5%，
-             ride_bench 的"降阻尼更颠"也翻向）。故台架工况跳过新增的接触逻辑。 */
-          if (wheelStates[w.id].isRig) continue;
-          const zr = wheelStates[w.id].z_road;
-          /* ⚠ 路面法向速度必须限幅：跳台断崖一个子步内路面掉 1.1 m，
-             `dzRoad` 会算出 ±550 m/s 的非物理值（实测会把轮心速度顶到 40 m/s）。 */
-          const dzr = Math.max(-12, Math.min(12, wheelStates[w.id].dzRoad || 0));
-          const _penMax = 0.28 * w.Re;
-          const pen = zr - this.zw[w.id];
-          /* 落地事件：离地 → 接地的**首次**接触，用一次性非弹性冲量把法向相对
-             速度归零（不反弹）。这一步的冲量按速度定义、与 dt 无关，
-             是"接触冲量不再随离散化跳变"的关键。
-             ⚠ 只对**真冲击**生效（法向接近速度 > 1 m/s）：粗糙路面上轮胎会反复
-               轻微离地/接地，若每次都用非弹性复位，会把轮胎弹跳与阻尼器作用一起
-               抹平 —— 实测表现为 ride_bench 的"降阻尼更颠"和 stability_audit 的
-               dt=4ms RMS 偏差 49.7%（两条既有回归当场抓到）。 */
-          const wasAir = (this.contact && this.contact[w.id] === false);
-          const closingV = dzr - this.vzw[w.id];         // >0 = 轮子正在压向路面
-          if (pen > 0 && wasAir && closingV > 1.0) {
-            this.zw[w.id] = zr;
-            this.vzw[w.id] = dzr;
-          } else if (pen > _penMax) {
-            this.zw[w.id] = zr - _penMax;
-            if (this.vzw[w.id] < dzr) this.vzw[w.id] = dzr;
-          }
-          /* 落地事件可能把 vzw 设成限幅后的路面速度（最大 12 m/s），
-             这里再统一过一次物理上限（8 m/s），保证不越界。 */
-          if (this.vzw[w.id] > 8.0) this.vzw[w.id] = 8.0;
-          else if (this.vzw[w.id] < -8.0) this.vzw[w.id] = -8.0;
-        }
-
-        /* ★ 2026-11-20 · 接触力链重排（预测-校正）：法向力由**积分后**的轮心状态给出。
-           旧链：`Fz` 按轮心积分**之前**的穿透量算 → 直接进入 Fx/Fy（纵向力 = μ·Fz·滑移）
-                → 落地瞬间的假峰值（实测 18~25 kN）被放大成纵向冲量。
-           实测证据：同一 8 连跳，只改外层 dt（内核实为同一 1 ms 子步）末速在
-                24.8 / 24.8 / 11.8 / 15.3 m/s 之间乱跳 —— 冲量随离散化剧烈变化。
-           现在：轮心先积分（预测），再用**积分后**穿透量校正 Fz（校正），下游 Fx/Fy 消费它。
-           这同时把"接触力"变成隐式一致的量：轮子已经就位，力才被算出。 */
-        for (const w of wheels) {
-          if (wheelStates[w.id].isRig) continue;      // 台架：保持历史的"积分前"接触力口径
-          const _kT = (w.axle === 'front') ? this.kT_f : this.kT_r;
-          const _cT = (w.axle === 'front') ? this.cT_f : this.cT_r;
-          const zr = wheelStates[w.id].z_road;
-          const dzr = Math.max(-12, Math.min(12, wheelStates[w.id].dzRoad || 0));
-          const pen = zr - this.zw[w.id];
-          let F = 0;
-          if (pen > 0) {
-            F = _kT * pen + _cT * (dzr - this.vzw[w.id]);
-            if (F < 0) F = 0;                 // 轮胎只压不拉
-          }
-          wheelStates[w.id].Fz_tire = F;
-          FzContact[w.id] = F;
-        }
-        /* 接触状态机更新（滞环 2 mm）：压入 ⇒ 接地；离地 >2 mm 且分离 ⇒ 离地。 */
-        for (const w of wheels) {
-          const pen = wheelStates[w.id].z_road - this.zw[w.id];
-          const relV = this.vzw[w.id] - (wheelStates[w.id].dzRoad || 0);
-          if (pen >= 0) this.contact[w.id] = true;
-          else if (pen < -0.002 && relV > 0.02) this.contact[w.id] = false;
+      let F_bumpstop = 0;
+      if (tr_w > maxBumpStop) {
+        const excess = tr_w - maxBumpStop;
+        const Kw_cur = (w.axle === 'front' ? f.Kw_F_eff : f.Kw_R_eff);
+        const _axS = (w.axle === 'front') ? this.S.front : this.S.rear;
+        const _kBSnm = _axS ? _axS.kBSNm : undefined;
+        const kBS_eff = (typeof _kBSnm === 'number' && isFinite(_kBSnm) && _kBSnm > 0) ? _kBSnm : Kw_cur;
+        F_bumpstop = kBS_eff * (excess * 8.0 + excess * excess * 200.0);
+        const _FzCorner0 = (w.axle === 'front') ? this.Fz0_F : this.Fz0_R;
+        const _FbsCap = 8.0 * Math.max(1.0, _FzCorner0);
+        if (F_bumpstop > _FbsCap) F_bumpstop = _FbsCap;
+        if (typeof SLOPE_STAGE !== 'undefined' && SLOPE_STAGE.active && SLOPE_STAGE.stats) {
+          SLOPE_STAGE.stats.bottomOutCount[w.id] = (SLOPE_STAGE.stats.bottomOutCount[w.id] || 0) + 1;
         }
       }
 
-      let SumFx_tire = 0.0, SumFy_tire = 0.0;
-      let SumMz_tire = 0.0;
+      const tr_mm = tr_w * 1000.0;
+      const isFrontAxle = (w.axle === 'front');
+      const camber_deg = f.kcCamber(isFrontAxle, tr_mm);
+      const bump_steer_rad = (w.side === 'left' ? 1.0 : -1.0) * f.kcToeDelta(isFrontAxle, tr_mm) * (Math.PI / 180.0);
 
-      // G31-P6-fix（I-3 阻塞修复）：动力系统每子步步进（缺省 legacy-equivalent → 与旧常数逐位一致；
-      //   POWERTRAIN 未加载或 spec=null 时回退旧路径，保对拍锚）。
-      //   TCS 机械通道：只在轮循环内用 tcsScale 切一次轮扭矩（demand.throttle 不再乘 tcsEst，
-      //     消除“双切”——throttle 与轮扭矩同时被 TCS 削减、且前轴泄漏后轴-only 的削减比例）。
-      //   TCS 能量通道：dm.tcsRear（默认 1）仅用于 step() 内 P_mot 中后电机贡献的缩放
-      //     （T_motR × tcsRear 进 P_mot，用于 SOC/油耗积分的能量近似守恒），不影响轮扭矩输出。
-      //     取上一子步后轮 tcsScale 均值，一帧滞后（子步末尾更新 this._tcsEstimate，下一子步开头读取）。
-      //   M-2：复用 scratch 对象避免每子步 GC 压力。
-      if (!this._ptDemand) this._ptDemand = { throttle: 0, brake: 0, shiftCmd: 0, tvBias: undefined, tcsRear: 1 };
-      if (!this._ptOmega) this._ptOmega = { FL: 0, FR: 0, RL: 0, RR: 0 };
-      const _pd = this._ptDemand, _pw = this._ptOmega;
-      _pd.throttle = ctrl.throttle; _pd.brake = ctrl.brake;
-      /* C3(G31-FR)：换挡指令【生产者】。
-         ctrl.shiftCmd（UI/键盘）优先；缺省时对 manual 箱用简单转速律代驾——
-         即“手动箱自动离合”简化（无离合器/无换挡杆物理，只是把驾驶员的换挡时机
-         用转速律近似）：rpm>0.95×红线 → +1 挡；rpm<0.55×红线 → −1 挡。
-         为何只管 manual：auto/dct/seq/cvt 四类已在 POWERTRAIN.AUTO_GB_TYPES 白名单内，
-         由 step() 内的 autoShift 按【spec 自带的 autoUpFrac/autoDownFrac】自换挡；
-         再叠一个硬编码 0.95/0.55 的外部生产者会覆盖用户规格（例如 FSAE seq 的
-         autoDownFrac=0.5）——双重生产者语义模糊，故单一职责：箱内自换的交给箱。
-         没有本生产者时 GT3（6MT manual）永远卡 1 挡，极速被 1 挡齿比钳在 ~93 km/h。
-         转速源 = 上一子步 step() 返回的 shiftRpm（架构感知：ev/series/powersplit
-         取电机 rpm，其余取曲轴 rpm），一帧滞后，与 TCS 能量通道同风格。 */
-      if (this._ptShiftRpm === undefined) this._ptShiftRpm = 0;
-      let _shiftCmd = (ctrl.shiftCmd === 1 || ctrl.shiftCmd === -1) ? ctrl.shiftCmd : 0;
-      if (_shiftCmd === 0 && this._ptShiftRpm > 0 &&
-          typeof POWERTRAIN !== "undefined" && typeof POWERTRAIN.shiftCmdFromRpm === "function") {
-        const _gbt = (POWERTRAIN.spec && POWERTRAIN.spec.gearbox) ? POWERTRAIN.spec.gearbox.type : "";
-        if (_gbt === "manual") _shiftCmd = POWERTRAIN.shiftCmdFromRpm(this._ptShiftRpm);
+      wheelStates[w.id] = {
+        z_road: z_road_w,
+        dzRoad: (this.wheelDof ? _dzRoadValue : 0),
+        isRig: (z_rig !== null),
+        isKerb: rInfo.isKerb,
+        isBump: rInfo.isBump,
+        isPothole: rInfo.isPothole,
+        isAirborne,
+        Fz_tire: Fz_tire_w,
+        F_bumpstop,
+        mu: mu_w,
+        tr: tr_w,
+        dtr: dtr_w,
+        camber_rad: camber_deg * (Math.PI / 180.0),
+        camber_deg,
+        bump_steer_rad
+      };
+    }
+    return { wheelStates, numWheelsAirborne };
+  }
+
+  _solveUnsprungVertical(wheels, wheelStates, F_susp, FzContact, dt, normEff = 1.0) {
+    for (const w of wheels) {
+      const mU = (w.axle === 'front') ? this.mU_f : this.mU_r;
+      const a = (FzContact[w.id] - F_susp[w.id] - mU * 9.81 * normEff) / mU;
+      this.vzw[w.id] += a * dt;
+      const _vzwCap = 8.0;
+      if (!isFinite(this.vzw[w.id])) this.vzw[w.id] = 0.0;
+      else if (this.vzw[w.id] > _vzwCap) this.vzw[w.id] = _vzwCap;
+      else if (this.vzw[w.id] < -_vzwCap) this.vzw[w.id] = -_vzwCap;
+      this.zw[w.id] += this.vzw[w.id] * dt;
+      if (!isFinite(this.zw[w.id])) this.zw[w.id] = 0.0;
+    }
+    this._zwInit = true;
+
+    for (const w of wheels) {
+      if (wheelStates[w.id].isRig) continue;
+      const zr = wheelStates[w.id].z_road;
+      const dzr = Math.max(-12, Math.min(12, wheelStates[w.id].dzRoad || 0));
+      const _penMax = 0.28 * w.Re;
+      const pen = zr - this.zw[w.id];
+      const wasAir = (this.contact && this.contact[w.id] === false);
+      const closingV = dzr - this.vzw[w.id];
+      if (pen > 0 && wasAir && closingV > 1.0) {
+        this.zw[w.id] = zr;
+        this.vzw[w.id] = dzr;
+      } else if (pen > _penMax) {
+        this.zw[w.id] = zr - _penMax;
+        if (this.vzw[w.id] < dzr) this.vzw[w.id] = dzr;
       }
-      _pd.shiftCmd = _shiftCmd;
-      /* TODO(G31-P10)：tvBias 暂用默认 0.5（step() 内 dm.tvBias 非有限值即回退 0.5）；
-         动态扭矩矢量（按横摆/侧偏目标解算前后左右分配）待后续波次接入。 */
-      _pd.tvBias = ctrl.tvBias;
-      _pd.tcsRear = (this._tcsEstimate !== undefined) ? this._tcsEstimate : 1;   // I-3：一帧滞后（上一子步末尾算出）
-      /* G31-P10-1：差速器轮端分配所需的各轮垂直载荷——取 this.telemetry.Fz（上一子步轮循环末写入），
-         step() 在本轮循环【之前】调用 → 天然一子步滞后（与 tcsRear 能量通道同风格）。缺省/未加载
-         时为静态设计载荷；open 差速器不读 fz（50/50），仅 locked 按载荷分配、lsd/awd_center 不受影响。 */
-      _pd.wheelLoads = this.telemetry.Fz;
-      _pw.FL = st.omega.FL; _pw.FR = st.omega.FR; _pw.RL = st.omega.RL; _pw.RR = st.omega.RR;
-      const ptOut = (typeof POWERTRAIN !== "undefined" && POWERTRAIN.spec) ?
-        POWERTRAIN.step(dt, _pd, _pw) : null;
-      /* I3(G31-FR)：drivePowerFactor 旁路。该系数是 legacy 常数扭矩（后 480/前 120 N·m）
-         下的质量补偿（min(1, m/1250×1.2)）；真实传动链的扭矩已由 spec 的功率/齿比/效率
-         物理推导出来，再乘一次等于凭空打折（GT3 类预设 ×0.576，动力少一半）。 */
-      const ptDriveScale = (ptOut && POWERTRAIN.hasRealDrivetrain()) ? 1 : drivePowerFactor;
-      /* I1(G31-FR)：反射惯量是“每【驱动】轮”值，只加到实际接收驱动扭矩的轮上
-         （fwd→前两轮、rwd→后两轮、awd_fixed/awd_center/tv→四轮）。旧接线加到全 4 轮，
-         使非驱动轮 Iw 被无物理依据地放大。 */
-      const ptIwDrive = ptOut ? POWERTRAIN.reflectedInertiaPerDriveWheel() : 0;
-      this._ptOut = ptOut;   // G31：供 HUD（renderCircuitTelemetry）读挡位/rpm
-      this._ptShiftRpm = (ptOut && Number.isFinite(ptOut.shiftRpm)) ? ptOut.shiftRpm : 0;   // C3：下一子步换挡律的转速源
-      let _tcsSumRear = 0, _tcsCntRear = 0;   // I-3：累计后轮 tcsScale 供子步末更新（能量通道，一帧滞后）
+      if (this.vzw[w.id] > 8.0) this.vzw[w.id] = 8.0;
+      else if (this.vzw[w.id] < -8.0) this.vzw[w.id] = -8.0;
+    }
 
-      for(const w of wheels) {
-        const ws = wheelStates[w.id];
-        const Fz_w = FzContact[w.id];
-        
-        // Wheel contact point velocities in body frame (+X right, +Y forward)
-        const v_cp_x = st.v - st.r * w.y;
-        const v_cp_y = st.u + st.r * w.x;
-        
-        // Steer angle delta includes driver steer command + K&C bump steer
-        /* S4：前轮取阿克曼分角（内轮大、外轮小），后轮 0 */
-        const steer_driver = (w.axle === 'front' ? _ack[w.side] : 0.0);
-        /* 线 B · B2（2026-11-19）：**柔度转向（compliance steer）**。
-           真实悬架在侧向力下衬套/摆臂变形，车轮会朝减小侧偏的方向偏转一个角
-           δ_c = −k_c·Fy（负反馈）。它等效于降低轮胎侧偏刚度
-           C_eff = C_α/(1 + C_α·k_c)，因此**拖慢横摆响应**（开环 T63 偏快 = P27）。
-           用上一子步的轮胎侧向力（1 ms 滞后可忽略）。
-           系数 `S.front.compSteerDegPerKN`（deg / 1000 N，缺省 0.015）——
-           ⚠ 这是**标定输入**（同 B5 性质），缺省值取保守量级；真实值应来自
-           K&C 力偏移工况实测（衬套供应商数据）。
-           `S.complianceSteer === true` 显式开启（默认关闭 ⇒ 逐位不变）。 */
-        let comp_steer = 0.0;
-        if (this.S && this.S.complianceSteer === true) {
-          const kc = (w.axle === 'front') ? this.kCompSteer_F : this.kCompSteer_R;
-          comp_steer = kc * (this._FyPrev[w.id] || 0);
-        }
-        const steer_total = steer_driver + ws.bump_steer_rad + comp_steer;
-        
-        // Transform velocities into wheel heading frame
-        const v_tire_long = v_cp_x * Math.sin(steer_total) + v_cp_y * Math.cos(steer_total);
-        const v_tire_lat  = v_cp_x * Math.cos(steer_total) - v_cp_y * Math.sin(steer_total);
-        
-        /* S2（M20）· 轮胎松弛：这里算出的是**瞬时**滑移（几何目标值），
-           真正喂给轮胎模型的是 `alphaLat/kappaLat`（一阶滞后后的"胎面实际"滑移）。
-           推进在子步末尾用解析精确指数做一次（见该处注释）。 */
-        const alpha_inst = Math.atan2(v_tire_lat, Math.max(0.5, Math.abs(v_tire_long)));
-        const v_rot = st.omega[w.id] * w.Re;
-        const kappa_inst = (v_rot - v_tire_long) / Math.max(0.5, Math.abs(v_tire_long));
-        this._alphaSt[w.id] = alpha_inst;
-        this._kappaSt[w.id] = kappa_inst;
-        const alpha = this.relaxOn ? this.alphaLat[w.id] : alpha_inst;
-        const kappa = this.relaxOn ? this.kappaLat[w.id] : kappa_inst;
-        
-        // Pacejka tire forces (Fx_t: tractive/braking along tire rolling, Fy_t: cornering grip)
-        let Fx_t = 0, Fy_t_base = 0, mf = null;
-        if (Fz_w > 1.0) {
-          mf = this.magicFormula(Fz_w, alpha, kappa, ws.mu,
-                                 w.axle === 'front' ? this.kW_F : this.kW_R);
-          Fx_t = mf.Fx;
-          Fy_t_base = mf.Fy;
-        }
-        
-        // K&C Camber Thrust Force
-        // G23-P1b：改用引擎同式 Cg·γ·Fz（transient.py: fy_w += -Cg*cam_deg*fz，Cg 缺省 0.5）。
-        //   旧实现硬编码 C_gamma = 4500/3500 N/rad 并除以 Fz0 归一，在 γ=-2.8°、
-        //   Fz=3300N 下给 220N，而引擎同工况给 80.7N —— 差 2.7 倍。现双端同式，
-        //   且 Cg 可由标定覆盖（tp.Cg）。前后轴不再用两个不同常数（引擎亦为单一 Cg）。
-        //   符号结构保留前端自己的约定：(left?-1:+1)，在 γ<0（上端内倾）时给右轮
-        //   负向侧力（指向车中心），物理正确且与旧实现同号，不翻转已验证的符号。
-        const Fy_camber = (Fz_w > 1.0)
-          ? ((w.side === 'left' ? -1.0 : 1.0) * tpStep.Cg * ws.camber_rad * Fz_w)
-          : 0.0;
-        let Fy_t = Fy_t_base + Fy_camber;
-        /* G24-S3（2026-09-02）：摩擦圆钳位。Cg 升到缺省 6.0（21 kN/rad @
-           FzNom=3500，真实 15~25 kN/rad）后，线性外倾项会顶破 magicFormula
-           的组合滑移上限 D——旧 Cg=0.5 时盈余小到可忽略，故 P1b 后一直没暴露。
-           与引擎 transient.py wheel_force 同式：横向总力（MF 饱和 + camber
-           推力）不得超过同帧纵向力占用后的剩余摩擦预算。Fy_t_base 由组合
-           滑移构造保证 ≤ latAvail，钳位只裁剪 camber 盈余。 */
-        if (Fz_w > 1.0) {
-          const latAvail = Math.sqrt(Math.max(0.0, mf.D * mf.D - Fx_t * Fx_t));
-          Fy_t = Math.max(-latAvail, Math.min(latAvail, Fy_t));
-        }
-        
-        // Transform tire forces back to vehicle body frame (+X right, +Y forward)
-        const Fx_body = Fx_t * Math.sin(steer_total) + Fy_t * Math.cos(steer_total);
-        const Fy_body = Fx_t * Math.cos(steer_total) - Fy_t * Math.sin(steer_total);
-        
-        this._FyPrev[w.id] = Fy_body;   // B2：柔度转向的反馈源（1 子步滞后）
-        SumFx_tire += Fx_body;
-        SumFy_tire += Fy_body;
-        SumMz_tire += w.x * Fy_body - w.y * Fx_body;
+    for (const w of wheels) {
+      if (wheelStates[w.id].isRig) continue;
+      const _kT = (w.axle === 'front') ? this.kT_f : this.kT_r;
+      const _cT = (w.axle === 'front') ? this.cT_f : this.cT_r;
+      const zr = wheelStates[w.id].z_road;
+      const dzr = Math.max(-12, Math.min(12, wheelStates[w.id].dzRoad || 0));
+      const pen = zr - this.zw[w.id];
+      let F = 0;
+      if (pen > 0) {
+        F = _kT * pen + _cT * (dzr - this.vzw[w.id]);
+        if (F < 0) F = 0;
+      }
+      wheelStates[w.id].Fz_tire = F;
+      FzContact[w.id] = F;
+    }
+    for (const w of wheels) {
+      const pen = wheelStates[w.id].z_road - this.zw[w.id];
+      const relV = this.vzw[w.id] - (wheelStates[w.id].dzRoad || 0);
+      if (pen >= 0) this.contact[w.id] = true;
+      else if (pen < -0.002 && relV > 0.02) this.contact[w.id] = false;
+    }
+  }
 
-        /* ── S2(b)（M20）· 回正力矩 Mz = trail · Fy_t ──────────────────────
-           真实轮胎的侧向力作用点不在轮心正下方，而在接地印痕中心之后（拖距），
-           于是产生绕垂轴的回正力矩。这是横摆**天然阻尼**的主要来源之一
-           （另一个是松弛长度），缺了它才要靠 `C_yaw_damp = I_yaw·0.75` 人工兜底。
-           拖距 = 气动拖距（随侧偏角衰减）+ 机械拖距（主销后倾，近似常数）：
-             t_p(α) = t_p0 · exp(−(α/α_peak)²)，t_m ≈ 常数
-           **符号推导**（本坐标 X右/Y前/Z上，右手系）：
-             印痕相对轮心 r = (0, −t)（沿前进方向反方向）；
-             力 F = (Fy_t, Fx_t)（沿侧向、前进）；
-             Mz = r_x·F_y − r_y·F_x = t·Fy_t。
-           物理校验：右转时 δ>0 ⇒ α = atan2(v_lat, v_long) < 0 ⇒ Fy_t > 0
-             ⇒ Mz > 0（逆时针，向左）⇒ 与 r(<0，右转) 反号 ⇒ **提供阻尼** ✓
-           ⚠ 若哪天改坐标或改 Fy 符号，这条必须重推——用「阶跃响应超调应下降」实测守。 */
-        if (this.alignOn && Fz_w > 1.0) {
-          const aPeak = Math.max(0.02, tpStep.alphaPeak || 0.144);
-          const q = alpha / aPeak;   // alpha 已是松弛后的值（relaxOn 关闭时 = 瞬时值）
-          const tPneu = this.trailPneu0 * Math.exp(-q * q);
-          SumMz_tire += (tPneu + this.trailMech) * Fy_t;
+  _stepPowertrainFrame(st, ctrl, drivePowerFactor, dt) {
+    if (!this._ptDemand) this._ptDemand = { throttle: 0, brake: 0, shiftCmd: 0, tvBias: undefined, tcsRear: 1 };
+    if (!this._ptOmega) this._ptOmega = { FL: 0, FR: 0, RL: 0, RR: 0 };
+    const _pd = this._ptDemand, _pw = this._ptOmega;
+    _pd.throttle = ctrl.throttle; _pd.brake = ctrl.brake;
+    /* C3(G31-FR)：手动箱自动离合转速律换挡生产者 */
+    if (this._ptShiftRpm === undefined) this._ptShiftRpm = 0;
+    const _explicitShiftCmd = (ctrl.shiftCmd === 1 || ctrl.shiftCmd === -1) ? ctrl.shiftCmd : 0;
+    /* TODO(G31-P10)：tvBias 暂用默认 0.5；动态扭矩矢量待后续波次接入 */
+    _pd.tvBias = ctrl.tvBias;
+    _pd.tcsRear = (this._tcsEstimate !== undefined) ? this._tcsEstimate : 1;
+    _pd.wheelLoads = this.telemetry.Fz; /* 上一子步末刷新的 Fz（一子步滞后，供差速锁止分配使用） */
+    _pw.FL = st.omega.FL; _pw.FR = st.omega.FR; _pw.RL = st.omega.RL; _pw.RR = st.omega.RR;
+    const hasCustomPt = !!(this.S && this.S._ptSpec && typeof POWERTRAIN !== "undefined");
+    let ptOut = null, ptDriveScale = drivePowerFactor, ptIwDrive = 0, _ptIsDrv = { FL: false, FR: false, RL: true, RR: true };
+    if (typeof POWERTRAIN !== "undefined" && (POWERTRAIN.spec || hasCustomPt)) {
+      const _origSpec = POWERTRAIN.spec, _origState = POWERTRAIN.state;
+      if (hasCustomPt) {
+        POWERTRAIN.spec = this.S._ptSpec;
+        if (!this.S._ptState) POWERTRAIN.resetState();
+        else POWERTRAIN.state = this.S._ptState;
+      }
+      try {
+        let _shiftCmd = _explicitShiftCmd;
+        if (_shiftCmd === 0 && this._ptShiftRpm > 0 && typeof POWERTRAIN.shiftCmdFromRpm === "function") {
+          const _gbt = (POWERTRAIN.spec && POWERTRAIN.spec.gearbox) ? POWERTRAIN.spec.gearbox.type : "";
+          if (_gbt === "manual") _shiftCmd = POWERTRAIN.shiftCmdFromRpm(this._ptShiftRpm);
         }
-        
-        // Wheel spin acceleration with dynamic live brake bias and TCS
-        let throttleCmd = ctrl.throttle;
-        const tcsLvl = liveTune ? (liveTune.tcs ?? 2) : 2;
-        /* G23-P1b：TCS 阈值改为从【轮胎实际峰值滑移率】推导。
-           旧实现硬编码 0.18 - tcsLvl*0.025（lvl=2 → 0.130），那是按旧轮胎
-           （峰值在 κ≈0.33%，等价库仑摩擦）整定的；换新胎后峰值在 κ=0.2685，
-           0.130 意味着 TCS 在轮胎【到达峰值之前】就掐断驱动扭矩，白白损失加速。
-           现改为 kappaPeak × (1.20 - 0.15·lvl)：
-             lvl=1 → 1.05×峰值（几乎不介入）  lvl=2 → 0.90×  lvl=3 → 0.75×
-             lvl=4 → 0.60×（湿地）           lvl=5 → 0.45×（极限介入）
-           标定不同轮胎时阈值自动跟随，不再需要重新拍常数。
-           G24 真实缺省胎下 κ_peak=0.121 ⇒ lvl=2 阈值 0.109（旧硬编码 0.130）。 */
-        const kappaLimit = tpStep.kappaPeak * (1.20 - 0.15 * Math.max(0, Math.min(5, tcsLvl)));
-        if(tcsLvl > 0 && Math.abs(kappa) > kappaLimit && w.axle === 'rear') {
-          throttleCmd = Math.max(0, throttleCmd * (1.0 - tcsLvl * 0.15));
+        _pd.shiftCmd = _shiftCmd;
+        ptOut = POWERTRAIN.step(dt, _pd, _pw);
+        if (hasCustomPt) this.S._ptState = POWERTRAIN.state;
+        ptDriveScale = (ptOut && POWERTRAIN.hasRealDrivetrain()) ? 1 : drivePowerFactor;
+        if (ptOut && POWERTRAIN.spec && POWERTRAIN.spec.architecture === "ev") ptDriveScale = 1;
+        ptIwDrive = ptOut ? POWERTRAIN.reflectedInertiaPerDriveWheel() : 0;
+        for (const id of ["FL", "FR", "RL", "RR"]) _ptIsDrv[id] = POWERTRAIN.isDriveWheel(id);
+      } finally {
+        if (hasCustomPt) {
+          POWERTRAIN.spec = _origSpec;
+          POWERTRAIN.state = _origState;
         }
-        // G31-P6：TCS 切扭矩比例（ptOut 路径下 throttleCmd 已被 TCS 削减，除以原始
-        //   ctrl.throttle 得比例，乘到轮扭矩上，与旧路径直接切 throttleCmd 等效）。
-        //   M-2：用模块常量 WHEEL_IDX 替代内联字面量。
-        /* C2(G31-FR)：松油门（throttle≤1e-6）时 tcsScale = 1，不是 0。
-           TCS 的语义是“给油驱动时切断打滑轮的驱动扭矩”，松油门根本没有驱动意图，
-           不存在 TCS 介入；旧写法把整条机械通道归零，连带抹掉了发动机制动与电机
-           回收（负扭矩），而 step() 内的 SOC/油耗积分照旧 → 轮上无阻力却在充电，
-           能量不守恒。现在负扭矩正常通过机械通道，与 P_mot 同源同符号。 */
-        const tcsScale = (ctrl.throttle > 1e-6) ? (throttleCmd / ctrl.throttle) : 1;
-        // I-3：累计后轮 tcsScale 供子步末更新 _tcsEstimate
-        if (w.axle === 'rear') { _tcsSumRear += tcsScale; _tcsCntRear++; }
-        const T_drive = ptOut
-          ? ((ptOut.tWheel ? ptOut.tWheel[WHEEL_IDX[w.id]]
-                           : (w.axle === 'rear' ? ptOut.tRear : ptOut.tFront)) * ptDriveScale * tcsScale)
-          : (w.axle === 'rear' ? (throttleCmd * 480.0 * drivePowerFactor)
-                               : (throttleCmd * 120.0 * drivePowerFactor));
-        const T_brake = (ctrl.brake * (w.axle === 'front' ? maxBrakeTorqueF * (bbias_eff / 0.58) : maxBrakeTorqueR * ((1.0 - bbias_eff) / 0.42)));
+      }
+    } else {
+      _pd.shiftCmd = _explicitShiftCmd;
+    }
+    const _boost = (ctrl && typeof ctrl.boostMult === 'number' && isFinite(ctrl.boostMult)) ? ctrl.boostMult : 1.0;
+    let _launchScale = 1.0;
+    if (this._launchProf && ctrl && ctrl.launchPhase !== false) {
+      const lp = this._launchProf;
+      if (!this._launchEngaged && ctrl.throttle > 0.25 && st.u < 3.5) {
+        this._launchEngaged = true;
+        this._launchTimer = 0;
+      }
+      if (this._launchEngaged && this._launchTimer < (lp.burstDurationS || 2.0)) {
+        this._launchTimer += dt;
+        const bite = lp.clutchBiteS > 0.02
+          ? Math.min(1.0, 0.30 + (this._launchTimer / lp.clutchBiteS) * 0.70)
+          : 1.0;
+        const decayT = this._launchTimer / Math.max(0.2, lp.burstDurationS || 2.0);
+        const burst = 1.0 + ((lp.torqueBurstMult || 1.0) - 1.0) * Math.max(0, 1.0 - decayT);
+        _launchScale = bite * burst;
+      }
+      if (lp.lowSpeedCrawlMaxMs > 0 && st.u < lp.lowSpeedCrawlMaxMs && ctrl.throttle > 0.1) {
+        const cBlend = Math.max(0, 1.0 - st.u / lp.lowSpeedCrawlMaxMs);
+        _launchScale *= (1.0 + ((lp.crawlMult || 1.0) - 1.0) * cBlend);
+      }
+    }
+    ptDriveScale *= _boost * _launchScale;
+    this._ptOut = ptOut;
+    this._ptShiftRpm = (ptOut && Number.isFinite(ptOut.shiftRpm)) ? ptOut.shiftRpm : 0;
+    return { ptOut, ptDriveScale, ptIwDrive, ptIsDriveWheel: _ptIsDrv };
+  }
+
+  _computeAeroAndMoments(st, f, wheelStates, F_susp, SumFx_tire, SumFy_tire, SumMz_tire, ctrl, cosA, sinA, normEff = cosA) {
+    const qsA = this.S.qs || {};
+    const numQ = (v, d) => (typeof v === 'number' && isFinite(v)) ? v : d;
+    const aeroF = numQ(qsA.aeroF, 500);
+    const aeroRefSpeed = numQ(qsA.speed, 160) * (1000 / 3600);
+    const v2 = st.u * st.u + st.v * st.v;
+    const aeroScale = v2 / (aeroRefSpeed * aeroRefSpeed + 1e-5);
+    const drsOn = !!(ctrl && ctrl.drs);
+    const CdA = numQ(qsA.cdA, (this.m < 400 ? 0.35 * 0.9 : 0.35 * 1.8));
+    const geHref = numQ(qsA.geHrefMm, 100) / 1000.0;
+    const geGain = numQ(qsA.geGain, 0.5);
+    const geHmin = numQ(qsA.geHminMm, 30) / 1000.0;
+    const geFloor = numQ(qsA.geFloor, 0.80);
+    const geMax = 1.0 + geGain * (geHref / geHmin - 1.0);
+    const geStall = numQ(qsA.geStallMm, 0) / 1000.0;
+    const rake0Mm = numQ(qsA.aeroRake0Mm, 0);
+    const rakeClGain = numQ(qsA.aeroRakeClPer10mm, 0);
+    const copRakeGain = numQ(qsA.aeroCopRakePer10mm, 0);
+    const copHeaveGain = numQ(qsA.aeroCopHeavePer10mm, 0);
+    const cdClGain = numQ(qsA.aeroCdClGain, 0);
+    const aeroGe = (hM) => {
+      let g = Math.max(geFloor, Math.min(geMax, 1.0 + geGain * (geHref / Math.max(hM, geHmin) - 1.0)));
+      if (geStall > 0 && hM < geStall) {
+        const t = Math.max(0.0, hM) / geStall;
+        g *= t * t * (3.0 - 2.0 * t);
+      }
+      return g;
+    };
+    const biasF = numQ(qsA.aeroBias, 0.5);
+    const zRoadF = 0.5 * (wheelStates.FL.z_road + wheelStates.FR.z_road);
+    const zRoadR = 0.5 * (wheelStates.RL.z_road + wheelStates.RR.z_road);
+    const hAeroF = 0.11 + st.Z + f.rideOffset + this.a * st.theta - zRoadF;
+    const hAeroR = 0.11 + st.Z + f.rideOffset - this.b * st.theta - zRoadR;
+    const rakeMm = (hAeroR - hAeroF) * 1000.0 - rake0Mm;
+    const gRake = (rakeClGain !== 0) ? Math.max(0.5, 1.0 + rakeClGain * (rakeMm / 10.0)) : 1.0;
+    const geF = aeroGe(hAeroF), geR = aeroGe(hAeroR);
+    let F_down_f = aeroF * biasF * geF * gRake * aeroScale;
+    let F_down_r = aeroF * (1.0 - biasF) * geR * gRake * aeroScale * (drsOn ? numQ(qsA.drsClScale, 0.90) : 1.0);
+    const F_down = F_down_f + F_down_r;
+    const meanDropMm = (geHref - 0.5 * (hAeroF + hAeroR)) * 1000.0;
+    const deltaCop = copRakeGain * (rakeMm / 10.0) + copHeaveGain * (meanDropMm / 10.0);
+    let copBiasF = F_down > 1e-6 ? F_down_f / F_down : biasF;
+    if (Math.abs(deltaCop) > 1e-12 && F_down > 1e-6) {
+      copBiasF = Math.max(0.10, Math.min(0.90, copBiasF + deltaCop));
+      F_down_f = F_down * copBiasF;
+      F_down_r = F_down - F_down_f;
+    }
+    const clRatio = (biasF * geF + (1.0 - biasF) * geR) * gRake;
+    const cdInd = (cdClGain !== 0) ? (1.0 + cdClGain * Math.max(0.0, clRatio - 1.0)) : 1.0;
+    const _draftCd = (ctrl && typeof ctrl.draftCdScale === 'number' && isFinite(ctrl.draftCdScale)) ? ctrl.draftCdScale : 1.0;
+    const F_drag = 0.5 * 1.225 * CdA * v2 * (st.u >= 0 ? 1.0 : -1.0)
+                 * (drsOn ? numQ(qsA.drsCdScale, 0.72) : 1.0) * cdInd * _draftCd;
+    const F_gravity_slope = this.m * 9.81 * sinA;
+
+    let SumFy = SumFy_tire - F_gravity_slope - F_drag;
+    const SumFx = SumFx_tire;
+    const mBody = this.wheelDof ? this.mSprung : this.m;
+    let SumFz = (F_susp.FL + F_susp.FR + F_susp.RL + F_susp.RR) - (mBody * 9.81 * normEff + F_down);
+
+    const roadCenterH = f.pathObj ? (f.pathObj.getRoadElevation(st.X, st.Y, f.branchPref).z_road || 0) : 0;
+    const bellyClearance = st.Z + f.rideOffset + 0.11 - roadCenterH;
+    if (bellyClearance < 0) {
+      const F_scrape = -bellyClearance * (this.m * 9.81 * 75.0);
+      SumFz += F_scrape;
+      SumFy -= Math.sign(st.u || 1) * F_scrape * 0.35;
+      if (typeof SLOPE_STAGE !== 'undefined' && SLOPE_STAGE.active) {
+        if (SLOPE_STAGE.stats) SLOPE_STAGE.stats.bottomOutCount.chassis++;
+        if (SLOPE_STAGE.recordChassisScrape) SLOPE_STAGE.recordChassisScrape(st.X, st.Y, st.Z);
+      }
+    }
+
+    const C_pitch_damp = Math.sqrt(this.Kw_F * this.a * this.a * this.I_pitch) * this.pitchDampK;
+    const C_roll_damp = Math.sqrt(this.Kw_F * (this.tF / 2.0) ** 2 * this.I_roll) * this.rollDampK;
+    const C_yaw_damp = this.I_yaw * this.yawDampK;
+    const M_aero_pitch = F_down_r * this.b - F_down_f * this.a;
+    const _pitchInertia = (this.S && this.S.pitchInertia !== false) ? SumFy_tire * this.h_cg : 0;
+    const SumM_pitch = (F_susp.FL + F_susp.FR) * this.a - (F_susp.RL + F_susp.RR) * this.b
+                     + F_gravity_slope * this.h_cg - F_drag * this.h_cg - C_pitch_damp * st.q + M_aero_pitch
+                     + _pitchInertia;
+    let _rollInertia = SumFx * this.h_roll_arm;
+    if (this.S && this.S.rollInertia !== false) {
+      const hUF = Math.max(0, this.ReF - (this.h_rc_f_init != null ? this.h_rc_f_init : this.h_roll_axis));
+      const hUR = Math.max(0, this.ReR - (this.h_rc_r_init != null ? this.h_rc_r_init : this.h_roll_axis));
+      const ayNow = Math.abs(SumFx) > 1e-9 ? SumFx / this.m : 0;
+      _rollInertia = this.mSprung * ayNow * this.h_roll_arm + (2 * this.mU_f * hUF + 2 * this.mU_r * hUR) * ayNow;
+      if (!Number.isFinite(_rollInertia)) _rollInertia = SumFx * this.h_roll_arm;
+    }
+    const SumM_roll = (F_susp.FL - F_susp.FR) * (this.tF / 2.0) + (F_susp.RL - F_susp.RR) * (this.tR / 2.0)
+                    - _rollInertia - C_roll_damp * st.p;
+    const SumM_yaw = SumMz_tire - C_yaw_damp * st.r;
+
+    return {
+      SumFy, SumFx, SumFz, mBody, SumM_pitch, SumM_roll, SumM_yaw,
+      aero: { downF_f: F_down_f, downF_r: F_down_r, downF: F_down, drag: F_drag, geF, geR, hF: hAeroF, hR: hAeroR, drs: drsOn, copBiasF, rakeMm, geRake: gRake }
+    };
+  }
+
+  _integrateAndRelax(st, f, useCoupledLong, _wImp, aeroRes, dt, cPsi, sPsi) {
+    let d_u;
+    if (useCoupledLong) {
+      let mEffU = this.m, fCoupU = 0;
+      for (let _wi = 0; _wi < _wImp.length; _wi++) {
+        const _w = _wImp[_wi];
+        if (_w.kLongW > 0) {
+          mEffU += dt * _w.kLongW * _w.cosD * _w.cosD * (_w.iwEff / _w.D_w);
+          fCoupU += _w.kLongW * _w.Re * _w.cosD * _w.dOm0;
+        }
+      }
+      d_u = (aeroRes.SumFy + fCoupU - this.m * (st.v * st.r + st.w * st.q)) / mEffU;
+    } else {
+      d_u = aeroRes.SumFy / this.m - st.v * st.r - st.w * st.q;
+    }
+    const d_v = aeroRes.SumFx / this.m + st.u * st.r + st.w * st.p;
+    const d_w = aeroRes.SumFz / aeroRes.mBody;
+    const d_q = aeroRes.SumM_pitch / this.I_pitch;
+    const d_p = aeroRes.SumM_roll / this.I_roll;
+    const d_r = aeroRes.SumM_yaw / this.I_yaw;
+
+    const duStep = d_u * dt;
+    st.u += duStep;
+    if (useCoupledLong) {
+      for (let _wi = 0; _wi < _wImp.length; _wi++) {
+        const _w = _wImp[_wi];
+        let omNext = _w.omPrev + _w.dOm0 + _w.alphaU * duStep;
+        if (_w.T_brake > 0 && (_w.omPrev * omNext < 0 || Math.abs(_w.omPrev) <= 1e-6)) {
+          if (_w.T_brake >= Math.abs(_w.T_drive)) omNext = 0;
+        }
+        st.omega[_w.id] = omNext;
+      }
+    }
+    st.v += d_v * dt;
+    st.w += d_w * dt;
+    st.q += d_q * dt;
+    st.p += d_p * dt;
+    st.r += d_r * dt;
+
+    const v_world_X = -st.u * sPsi + st.v * cPsi;
+    const v_world_Y =  st.u * cPsi + st.v * sPsi;
+    st.X += v_world_X * dt;
+    st.Y += v_world_Y * dt;
+    st.Z = Math.max(-0.25, Math.min(25.0, st.Z + st.w * dt));
+    st.theta = Math.max(-1.4, Math.min(1.4, st.theta + st.q * dt));
+    st.phi = Math.max(-1.2, Math.min(1.2, st.phi + st.p * dt));
+    st.psi += st.r * dt;
+
+    this.telemetry.ax = useCoupledLong ? ((d_u + st.v * st.r + st.w * st.q) / 9.81) : (aeroRes.SumFy / (this.m * 9.81));
+    this.telemetry.ay = -aeroRes.SumFx / (this.m * 9.81);
+    this.telemetry.az = aeroRes.SumFz / (aeroRes.mBody * 9.81);
+    this.telemetry.aero = aeroRes.aero;
+
+    if (this.relaxOn) {
+      const spdR = useCoupledLong ? Math.max(0.5, Math.abs(st.u)) : Math.abs(st.u);
+      const sigmaF = Math.max(0.3, (f.tpAxle && f.tpAxle.front ? f.tpAxle.front.Ls : f.tpStep.Ls));
+      const sigmaR = Math.max(0.3, (f.tpAxle && f.tpAxle.rear ? f.tpAxle.rear.Ls : f.tpStep.Ls));
+      const fRelaxF = 1.0 - Math.exp(-dt * spdR / sigmaF);
+      const fRelaxR = (sigmaR === sigmaF) ? fRelaxF : (1.0 - Math.exp(-dt * spdR / sigmaR));
+      for (const w of f.wheels) {
+        const fR = (w.axle === 'front') ? fRelaxF : fRelaxR;
+        this.alphaLat[w.id] += (this._alphaSt[w.id] - this.alphaLat[w.id]) * fR;
+        if (useCoupledLong) this.kappaLat[w.id] = this._kappaSt[w.id];
+        else this.kappaLat[w.id] += (this._kappaSt[w.id] - this.kappaLat[w.id]) * fR;
+      }
+    }
+
+    const _bad = !isFinite(st.Z) || !isFinite(st.w) || !isFinite(st.theta) || !isFinite(st.q)
+      || !isFinite(st.phi) || !isFinite(st.p) || !isFinite(st.X) || !isFinite(st.Y)
+      || !isFinite(st.psi) || !isFinite(st.u) || !isFinite(st.v) || !isFinite(st.r)
+      || Math.abs(st.w) > 60 || Math.abs(st.q) > 25;
+    if (_bad) {
+      if (this._stateSnap) {
+        for (const k of Object.keys(this._stateSnap)) st[k] = this._stateSnap[k];
+      }
+      st.w = 0; st.q = 0; st.p = 0; st.r = 0; st.v = 0;
+      if (!isFinite(st.u)) st.u = 0;
+      for (const id of ['FL', 'FR', 'RL', 'RR']) {
+        if (this.zw && !isFinite(this.zw[id])) this.zw[id] = 0;
+        if (this.vzw) this.vzw[id] = 0;
+      }
+      this.diverged = (this.diverged || 0) + 1;
+      this.telemetry.diverged = this.diverged;
+    }
+    this._stateSnap = null;
+  }
+
+  _stepSubstep(ctrl, env, f, cosA, sinA, dt) {
+    const st = this.state;
+    const tpStep = f.tpStep;
+    const drivePowerFactor = f.drivePowerFactor;
+    this._stateSnap = Object.assign({}, st);
+    if (f._isoOn) this._roadS += st.u * dt;
+    const cPsi = Math.cos(st.psi), sPsi = Math.sin(st.psi);
+
+    const _steerCmd = (typeof ctrl.steer === 'number' && isFinite(ctrl.steer)) ? ctrl.steer : 0.0;
+    if (this.steerTau > 0) this.steerActual += (_steerCmd - this.steerActual) * (1.0 - Math.exp(-dt / this.steerTau));
+    else this.steerActual = _steerCmd;
+    const _ack = this.ackermann(this.steerActual * Math.PI / 180.0);
+
+    const { wheelStates, numWheelsAirborne } = this._evalWheelGeometryAndTravel(st, f, env, dt, cPsi, sPsi);
+    let _botCnt = 0;
+    for (const id of ['FL', 'FR', 'RL', 'RR']) {
+      if (wheelStates[id].F_bumpstop > 1.0) _botCnt++;
+    }
+    this.telemetry.airborneWheels = numWheelsAirborne;
+    this.telemetry.bottomOutWheels = _botCnt;
+
+    const tr_FL = wheelStates.FL.tr, dtr_FL = wheelStates.FL.dtr;
+    const tr_FR = wheelStates.FR.tr, dtr_FR = wheelStates.FR.dtr;
+    const tr_RL = wheelStates.RL.tr, dtr_RL = wheelStates.RL.dtr;
+    const tr_RR = wheelStates.RR.tr, dtr_RR = wheelStates.RR.dtr;
+    const arbF_mult = f.liveTune ? (1.0 + (f.liveTune.arb_f_pct || 0) / 100.0) : 1.0;
+    const arbR_mult = f.liveTune ? (1.0 + (f.liveTune.arb_r_pct || 0) / 100.0) : 1.0;
+    const F_arb_F = (this.K_arb_F * arbF_mult) * (tr_FL - tr_FR);
+    const F_arb_R = (this.K_arb_R * arbR_mult) * (tr_RL - tr_RR);
+
+    const normEff = (f.normalG !== null) ? f.normalG : cosA;
+    const preloadScale = (f.normalG !== null) ? Math.max(0.0, Math.min(1.0, normEff)) : cosA;
+    const Fz0_F_slope = (this.wheelDof ? this.FzSprF : this.Fz0_F) * preloadScale;
+    const Fz0_R_slope = (this.wheelDof ? this.FzSprR : this.Fz0_R) * preloadScale;
+    const Fd_FL = f.calcDamper(f.CwB_F_eff, f.Cw_F_eff, f.vkB_F, f.vkR_F, dtr_FL);
+    const Fd_FR = f.calcDamper(f.CwB_F_eff, f.Cw_F_eff, f.vkB_F, f.vkR_F, dtr_FR);
+    const Fd_RL = f.calcDamper(f.CwB_R_eff, f.Cw_R_eff, f.vkB_R, f.vkR_R, dtr_RL);
+    const Fd_RR = f.calcDamper(f.CwB_R_eff, f.Cw_R_eff, f.vkB_R, f.vkR_R, dtr_RR);
+    const f3F = (typeof heave3rdForceN === "function" && this.S && this.S.front)
+      ? heave3rdForceN(this.S.front, tr_FL, tr_FR, dtr_FL, dtr_FR) : 0.0;
+    const f3R = (typeof heave3rdForceN === "function" && this.S && this.S.rear)
+      ? heave3rdForceN(this.S.rear, tr_RL, tr_RR, dtr_RL, dtr_RR) : 0.0;
+
+    let fAntiFL = 0, fAntiFR = 0, fAntiRL = 0, fAntiRR = 0, fJackAxF = 0, fJackAxR = 0;
+    if (f.geomReactionOn && this._FBodyLongPrev && this._FBodyLatPrev) {
+      const clG = (v, lim) => Math.max(-lim, Math.min(lim, v));
+      fAntiFL = clG(-f.tanAntiF * (this._FBodyLongPrev.FL || 0), 1.5 * this.Fz0_F);
+      fAntiFR = clG(-f.tanAntiF * (this._FBodyLongPrev.FR || 0), 1.5 * this.Fz0_F);
+      fAntiRL = clG(+f.tanAntiR * (this._FBodyLongPrev.RL || 0), 1.5 * this.Fz0_R);
+      fAntiRR = clG(+f.tanAntiR * (this._FBodyLongPrev.RR || 0), 1.5 * this.Fz0_R);
+      if (this.tF > 0.2) {
+        fJackAxF = clG(0.5 * ((this._FBodyLatPrev.FL || 0) - (this._FBodyLatPrev.FR || 0)) * (f.zrcF / (this.tF * 0.5)), 0.8 * this.Fz0_F);
+        if (fJackAxF < 0) fJackAxF = 0;
+      }
+      if (this.tR > 0.2) {
+        fJackAxR = clG(0.5 * ((this._FBodyLatPrev.RL || 0) - (this._FBodyLatPrev.RR || 0)) * (f.zrcR / (this.tR * 0.5)), 0.8 * this.Fz0_R);
+        if (fJackAxR < 0) fJackAxR = 0;
+      }
+    }
+
+    const F_susp = {
+      FL: wheelStates.FL.isAirborne ? 0.0 : Math.max(0.0, Fz0_F_slope + f.Kw_F_eff * tr_FL + Fd_FL + F_arb_F + wheelStates.FL.F_bumpstop + f3F + fAntiFL + fJackAxF),
+      FR: wheelStates.FR.isAirborne ? 0.0 : Math.max(0.0, Fz0_F_slope + f.Kw_F_eff * tr_FR + Fd_FR - F_arb_F + wheelStates.FR.F_bumpstop + f3F + fAntiFR + fJackAxF),
+      RL: wheelStates.RL.isAirborne ? 0.0 : Math.max(0.0, Fz0_R_slope + f.Kw_R_eff * tr_RL + Fd_RL + F_arb_R + wheelStates.RL.F_bumpstop + f3R + fAntiRL + fJackAxR),
+      RR: wheelStates.RR.isAirborne ? 0.0 : Math.max(0.0, Fz0_R_slope + f.Kw_R_eff * tr_RR + Fd_RR - F_arb_R + wheelStates.RR.F_bumpstop + f3R + fAntiRR + fJackAxR)
+    };
+    const Fdamp = { FL: Fd_FL, FR: Fd_FR, RL: Fd_RL, RR: Fd_RR };
+    const FzContact = this.wheelDof
+      ? { FL: wheelStates.FL.Fz_tire, FR: wheelStates.FR.Fz_tire, RL: wheelStates.RL.Fz_tire, RR: wheelStates.RR.Fz_tire }
+      : F_susp;
+    if (this.wheelDof) this._solveUnsprungVertical(f.wheels, wheelStates, F_susp, FzContact, dt, f.normalG !== null ? normEff : 1.0);
+
+    let SumFx_tire = 0.0, SumFy_tire = 0.0, SumMz_tire = 0.0;
+    const { ptOut, ptDriveScale, ptIwDrive, ptIsDriveWheel } = this._stepPowertrainFrame(st, ctrl, drivePowerFactor, dt);
+    let _tcsSumRear = 0, _tcsCntRear = 0;
+    const useCoupledLong = this.wheelDof;
+    const _wImp = [];
+
+    for (const w of f.wheels) {
+      const ws = wheelStates[w.id];
+      const Fz_w = FzContact[w.id];
+      const v_cp_x = st.v - st.r * w.y;
+      const v_cp_y = st.u + st.r * w.x;
+      const steer_driver = (w.axle === 'front' ? _ack[w.side] : 0.0);
+      let comp_steer = 0.0;
+      let camber_eff = ws.camber_rad;
+      if (this.S && this.S.complianceSteer === true) {
+        const kc = (w.axle === 'front') ? this.kCompSteer_F : this.kCompSteer_R;
+        const sgnAx = (w.axle === 'front') ? -1.0 : 1.0;
+        const fyPrevW = this._FyPrev[w.id] || 0;
+        comp_steer = sgnAx * kc * fyPrevW;
+        if (this.S.longCompliance !== false) {
+          const kl = (w.axle === 'front') ? this.kLongCompToe_F : this.kLongCompToe_R;
+          if (kl !== 0) {
+            const brkForce = -(this._FxLongPrev ? (this._FxLongPrev[w.id] || 0) : 0);
+            comp_steer += (w.side === 'left' ? 1.0 : -1.0) * kl * brkForce;
+          }
+        }
+        if (this.S.camberCompliance !== false) {
+          const kcam = (w.axle === 'front') ? this.kCamberComp_F : this.kCamberComp_R;
+          if (kcam !== 0) {
+            camber_eff += (w.side === 'left' ? 1.0 : -1.0) * kcam * fyPrevW;
+          }
+        }
+      }
+      const steer_total = steer_driver + ws.bump_steer_rad + comp_steer;
+      const v_tire_long = v_cp_x * Math.sin(steer_total) + v_cp_y * Math.cos(steer_total);
+      const v_tire_lat  = v_cp_x * Math.cos(steer_total) - v_cp_y * Math.sin(steer_total);
+
+      const alpha_inst = Math.atan2(v_tire_lat, Math.max(0.5, Math.abs(v_tire_long)));
+      const v_rot = st.omega[w.id] * w.Re;
+      const kappa_inst = (v_rot - v_tire_long) / Math.max(0.5, Math.abs(v_tire_long));
+      this._alphaSt[w.id] = alpha_inst;
+      this._kappaSt[w.id] = kappa_inst;
+      const alpha = this.relaxOn ? this.alphaLat[w.id] : alpha_inst;
+      const kappa = useCoupledLong ? kappa_inst : (this.relaxOn ? this.kappaLat[w.id] : kappa_inst);
+
+      const tpW = (f.tpAxle && f.tpAxle[w.axle]) ? f.tpAxle[w.axle] : f.tpStep;
+      let Fx_t = 0, Fy_t_base = 0, mf = null;
+      if (Fz_w > 1.0) {
+        mf = this.magicFormula(Fz_w, alpha, kappa, ws.mu, w.axle === 'front' ? this.kW_F : this.kW_R, w.axle);
+        Fx_t = mf.Fx;
+        Fy_t_base = mf.Fy;
+      }
+      const Fy_camber = (Fz_w > 1.0) ? ((w.side === 'left' ? -1.0 : 1.0) * tpW.Cg * camber_eff * Fz_w) : 0.0;
+      let Fy_t = Fy_t_base + Fy_camber;
+      if (Fz_w > 1.0) {
+        const latAvail = Math.sqrt(Math.max(0.0, mf.D * mf.D - Fx_t * Fx_t));
+        Fy_t = Math.max(-latAvail, Math.min(latAvail, Fy_t));
+      }
+
+      const Fx_body = Fx_t * Math.sin(steer_total) + Fy_t * Math.cos(steer_total);
+      const Fy_body = Fx_t * Math.cos(steer_total) - Fy_t * Math.sin(steer_total);
+      this._FyPrev[w.id] = Fy_t;
+      if (this._FxLongPrev) this._FxLongPrev[w.id] = Fx_t;
+      if (this._FBodyLatPrev) this._FBodyLatPrev[w.id] = Fx_body;
+      if (this._FBodyLongPrev) this._FBodyLongPrev[w.id] = Fy_body;
+      SumFx_tire += Fx_body;
+      SumFy_tire += Fy_body;
+      SumMz_tire += w.x * Fy_body - w.y * Fx_body;
+
+      if (this.alignOn && Fz_w > 1.0) {
+        const aPeak = Math.max(0.02, tpW.alphaPeak || 0.144);
+        const q = alpha / aPeak;
+        SumMz_tire += (this.trailPneu0 * Math.exp(-q * q) + this.trailMech) * Fy_t;
+      }
+
+      let throttleCmd = ctrl.throttle;
+      const tcsBase = (this._launchProf && typeof this._launchProf.tcsLevel === 'number')
+        ? this._launchProf.tcsLevel
+        : (f.liveTune ? (f.liveTune.tcs ?? 2) : 2);
+      const tcsLvl = (f.liveTune && typeof f.liveTune.tcs === 'number') ? f.liveTune.tcs : tcsBase;
+      const kappaLimit = tpW.kappaPeak * (1.20 - 0.15 * Math.max(0, Math.min(5, tcsLvl)));
+      if (tcsLvl > 0 && Math.abs(kappa) > kappaLimit && w.axle === 'rear') {
+        throttleCmd = Math.max(0, throttleCmd * (1.0 - tcsLvl * 0.15));
+      }
+      const tcsScale = (ctrl.throttle > 1e-6) ? (throttleCmd / ctrl.throttle) : 1;
+      if (w.axle === 'rear') { _tcsSumRear += tcsScale; _tcsCntRear++; }
+      const T_drive = ptOut
+        ? ((ptOut.tWheel ? ptOut.tWheel[WHEEL_IDX[w.id]]
+                         : (w.axle === 'rear' ? ptOut.tRear : ptOut.tFront)) * ptDriveScale * tcsScale)
+        : (w.axle === 'rear' ? (throttleCmd * 480.0 * drivePowerFactor)
+                             : (throttleCmd * 120.0 * drivePowerFactor));
+      let T_brake = (ctrl.brake * (w.axle === 'front' ? f.maxBrakeTorqueF * (f.bbias_eff / 0.58) : f.maxBrakeTorqueR * ((1.0 - f.bbias_eff) / 0.42)));
+      let absTripped = false;
+      if (f.absActiveMode && T_brake > 0 && !ws.isAirborne && st.u > 2.5) {
+        const slipNeg = -kappa;
+        if (slipNeg > 0.11) {
+          const relief = Math.min(0.95, (slipNeg - 0.11) / 0.10);
+          T_brake *= (1.0 - relief);
+          absTripped = true;
+        }
+      }
+      if (this.telemetry.absActive) this.telemetry.absActive[w.id] = absTripped;
+      const iwEff = this.Iw + ((ptIwDrive > 0 && (ptIsDriveWheel ? ptIsDriveWheel[w.id] : POWERTRAIN.isDriveWheel(w.id))) ? ptIwDrive : 0);
+      if (useCoupledLong) {
+        const vDenomW = Math.max(0.5, Math.abs(v_tire_long));
+        let kLongW = 0;
+        if (!ws.isAirborne && mf && mf.D > 0) {
+          const cKappa0 = tpW.Bx * tpW.Cy * mf.D;
+          const kChord = (Math.abs(kappa) < 1e-4) ? cKappa0 : Math.min(cKappa0, Math.abs(Fx_t) / Math.abs(kappa));
+          kLongW = kChord / vDenomW;
+        }
+        const D_w = iwEff + dt * kLongW * w.Re * w.Re;
+        let T_brkSigned = 0;
+        if (T_brake > 0) {
+          const omCur = st.omega[w.id];
+          if (Math.abs(omCur) > 1e-6) {
+            const maxStopT = Math.abs(omCur) * iwEff / Math.max(1e-6, dt);
+            T_brkSigned = Math.sign(omCur) * Math.min(T_brake, maxStopT);
+          }
+        }
+        const T_netW = ws.isAirborne ? (T_drive - T_brkSigned) : (T_drive - T_brkSigned - Fx_t * w.Re);
+        const dOm0 = (T_netW * dt) / D_w;
+        const cosD = Math.cos(steer_total);
+        const alphaU = (dt * kLongW * w.Re * cosD) / D_w;
+        _wImp.push({ id: w.id, iwEff, kLongW, Re: w.Re, cosD, D_w, dOm0, alphaU, T_brake, T_drive, omPrev: st.omega[w.id] });
+      } else {
         const sgn_w = st.omega[w.id] >= 0 ? 1.0 : -1.0;
         const T_net = (ws.isAirborne ? (T_drive - T_brake * sgn_w) : (T_drive - T_brake * sgn_w - Fx_t * w.Re));
-        /* I1(G31-FR)：只有驱动轮承担传动链反射惯量（每驱动轮值 ptIwDrive）。 */
-        const iwEff = this.Iw + ((ptIwDrive > 0 && POWERTRAIN.isDriveWheel(w.id)) ? ptIwDrive : 0);
-        const d_omega = T_net / iwEff;
-        st.omega[w.id] += d_omega * dt;
-        
-        this.telemetry.Fz[w.id] = Fz_w;
-        this.telemetry.Fdamp[w.id] = Fdamp[w.id];
-        this.telemetry.Fx[w.id] = Fx_body;
-        this.telemetry.Fy[w.id] = Fy_body;
-        this.telemetry.tr[w.id] = ws.tr;
-        this.telemetry.camber[w.id] = ws.camber_deg;
-        this.telemetry.toe[w.id] = ws.bump_steer_rad * (180.0 / Math.PI);
-        this.telemetry.isKerb[w.id] = ws.isKerb;
-        this.telemetry.z_road[w.id] = ws.z_road;
-        this.telemetry.kappa[w.id] = kappa;
-        this.telemetry.alpha[w.id] = alpha;
-      }
-      // I-3(G31-P6-fix)：子步末更新 tcsEstimate（后轮 tcsScale 均值）——仅供下一子步 dm.tcsRear
-      //   （能量通道）使用，不再乘到 demand.throttle（机械通道由轮循环内 tcsScale 单独切）。
-      //   语义修正：ctrl.throttle<=1e-6（没给油）时置 1——“没给油”≠“TCS 全切”（tcsScale
-      //   在除零守卫下恒为 0，若不修正会把“零油门”误当作“TCS 全切”传给下一子步，
-      //   导致油门 onset 时能量通道丢一子步）。
-      this._tcsEstimate = (ctrl.throttle <= 1e-6) ? 1
-        : ((_tcsCntRear > 0) ? (_tcsSumRear / _tcsCntRear) : 1);
-      
-      // Gravity component and Aero —— P2a：分轴地面效应 cl(h) + DRS 真减阻
-      // 标定结构双端同式（前端 qs camelCase ↔ 引擎 AeroParams snake_case）：
-      //   参考点下压力 aeroF（qs.speed 对应速度）按 aeroBias 分前/后轴（aeroF_f = aeroF·bias），
-      //   各轴随 v² 缩放后再乘该轴地面效应 ge(h)。h = 车底净高（名义 0.11m + 车身
-      //   Z/俯仰 − 路面：前轴 y=+a·θ、后轴 y=−b·θ），由下压沉浮闭环 → 高速“吸低”、
-      //   cl 增强。
-      //   缺省标定：geHrefMm=100（ge=1 设计高度）、geGain=0.5、geHminMm=30
-      //   （cl 上限起始）、geFloor=0.80（离地抬高最低 cl）、drsVms=40（开翼速度
-      //   阈值 m/s，驾驶端判定）、drsCdScale=0.72（开翼阻力 ×0.72 ≈ −28%）、
-      //   drsClScale=0.90（开翼后轴下压 ×0.90 ≈ −10%；DRS 是尾翼襟翼，只削后轴
-      //   分量，俯仰随之轻微低头——比整车等比例缩放更接近真实）。
-      const qsA = this.S.qs || {};
-      const numQ = (v, d) => (typeof v === 'number' && isFinite(v)) ? v : d;
-      const aeroF = numQ(qsA.aeroF, 500);
-      const aeroRefSpeed = numQ(qsA.speed, 160) * (1000/3600);
-      /* S7（M20）· 气动力改用**合速度** √(u²+v²) 而不是只用 u。
-         旧式只取纵向分速 ⇒ 大侧滑角（漂移、高速弯）时阻力与下压力被系统性低估。
-         ⚠ 这是一处**修正**不是缺陷补偿：真实气动力取决于相对空气的合速度。 */
-      const v2 = st.u * st.u + st.v * st.v;
-      const aeroScale = v2 / (aeroRefSpeed * aeroRefSpeed + 1e-5);
-      const drsOn = !!(ctrl && ctrl.drs);
-      /* S7：CdA 显式参数（m²）。缺省 = 旧拍板常数的乘积（轻车 0.35×0.9=0.315、
-         重车 0.35×1.8=0.63）⇒ **缺省逐位兼容**，但现在是**可标定量**而非常数。
-         ⚠ 旧式把 Cd(0.35) 与面积(1.8 m²) 糊成一个系数，无法按真车 CdA 标定
-            （带翼 GT3 的 CdA 量级与 FSAE 差 2 倍以上）。 */
-      const CdA = numQ(qsA.cdA, (this.m < 400 ? 0.35 * 0.9 : 0.35 * 1.8));
-      const F_drag = 0.5 * 1.225 * CdA * v2 * (st.u >= 0 ? 1.0 : -1.0)
-                   * (drsOn ? numQ(qsA.drsCdScale, 0.72) : 1.0);
-      const geHref = numQ(qsA.geHrefMm, 100) / 1000.0;
-      const geGain = numQ(qsA.geGain, 0.5);
-      const geHmin = numQ(qsA.geHminMm, 30) / 1000.0;
-      const geFloor = numQ(qsA.geFloor, 0.80);
-      const geMax = 1.0 + geGain * (geHref / geHmin - 1.0);
-      /* S7：地面效应**失速段**（可选，缺省关闭 ⇒ 逐位兼容）。
-         真实地效车在车底净高过低时气流被截断/分离，下压力会**崩塌**而不是继续按
-         1/h 单调上升。旧式 ge(h) 单调 1/h 且钳到 geMax，没有失速环节。
-         `geStallMm`：开始失速的净高；低于它用 smoothstep 把 cl 平滑衰减到 0
-         （用 smoothstep 而非阶跃：避免与车身 Z 的闭环出现"吸地→失速→弹起→再吸地"
-         的双稳态跳变）。缺省 0 = 关闭。 */
-      const geStall = numQ(qsA.geStallMm, 0) / 1000.0;
-      const aeroGe = (hM) => {
-        let g = Math.max(geFloor, Math.min(geMax, 1.0 + geGain * (geHref / Math.max(hM, geHmin) - 1.0)));
-        if (geStall > 0 && hM < geStall) {
-          const t = Math.max(0.0, hM) / geStall;
-          g *= t * t * (3.0 - 2.0 * t);   // smoothstep：h→0 ⇒ g→0
-        }
-        return g;
-      };
-      const biasF = numQ(qsA.aeroBias, 0.5);
-      const aeroF_f = aeroF * biasF;
-      const aeroF_r = aeroF * (1.0 - biasF);
-      const zRoadF = 0.5 * (wheelStates.FL.z_road + wheelStates.FR.z_road);
-      const zRoadR = 0.5 * (wheelStates.RL.z_road + wheelStates.RR.z_road);
-      const hAeroF = 0.11 + st.Z + rideOffset + this.a * st.theta - zRoadF;
-      const hAeroR = 0.11 + st.Z + rideOffset - this.b * st.theta - zRoadR;
-      const geF = aeroGe(hAeroF);
-      const geR = aeroGe(hAeroR);
-      const F_down_f = aeroF_f * geF * aeroScale;
-      const F_down_r = aeroF_r * geR * aeroScale * (drsOn ? numQ(qsA.drsClScale, 0.90) : 1.0);
-      const F_down = F_down_f + F_down_r;
-      const F_gravity_slope = this.m * 9.81 * sinA;
-      
-      // Accelerations in body frame (+Y Forward, +X Right, +Z Up)
-      let SumFy = SumFy_tire - F_gravity_slope - F_drag;
-      let SumFx = SumFx_tire;
-      /* A4：车身垂向惯量用**簧载质量**（S13 开）；关时沿用总质量，逐位兼容。
-         平面方程（SumFy/SumFx 与横摆/侧倾/俯仰力矩）仍用 this.m = mTotal —— 总惯性正确。 */
-      const mBody = this.wheelDof ? this.mSprung : this.m;
-      let SumFz = (F_susp.FL + F_susp.FR + F_susp.RL + F_susp.RR) - (mBody * 9.81 * cosA + F_down);
-      
-      // Chassis Bottoming Ground Collision Protection
-      const roadCenterH = pathObj ? (pathObj.getRoadElevation(st.X, st.Y).z_road || 0) : 0;
-      const bellyClearance = st.Z + rideOffset + 0.11 - roadCenterH;
-      if (bellyClearance < 0) {
-        const F_scrape = -bellyClearance * (this.m * 9.81 * 75.0);
-        SumFz += F_scrape;
-        SumFy -= Math.sign(st.u || 1) * F_scrape * 0.35;
-        if (typeof SLOPE_STAGE !== 'undefined' && SLOPE_STAGE.active) {
-          if (SLOPE_STAGE.stats) SLOPE_STAGE.stats.bottomOutCount.chassis++;
-          if (SLOPE_STAGE.recordChassisScrape) SLOPE_STAGE.recordChassisScrape(st.X, st.Y, st.Z);
-        }
+        st.omega[w.id] += (T_net / iwEff) * dt;
       }
 
-      // Rotational damping to prevent undamped resonance oscillations
-      /* S2(c) 先例（横摆那条已退到 0 且完全稳定）⇒ 这两条同样参数化，便于扫描退阻尼。
-         ⚠ 旧式**只用前轴刚度** Kw_F 算参考临界阻尼，忽略后轴 ⇒ 实际阻尼比低于名义值。 */
-      const C_pitch_damp = Math.sqrt(this.Kw_F * this.a * this.a * this.I_pitch) * this.pitchDampK;
-      const C_roll_damp = Math.sqrt(this.Kw_F * (this.tF / 2.0)**2 * this.I_roll) * this.rollDampK;
-      /* S2(c)：系数改为可配置（缺省 0.75 = 历史值）⇒ 退阻尼时不必改代码。 */
-      const C_yaw_damp = this.I_yaw * this.yawDampK;
+      this.telemetry.Fz[w.id] = Fz_w;
+      this.telemetry.Fdamp[w.id] = Fdamp[w.id];
+      this.telemetry.Fx[w.id] = Fx_body;
+      this.telemetry.Fy[w.id] = Fy_body;
+      this.telemetry.tr[w.id] = ws.tr;
+      this.telemetry.camber[w.id] = ws.camber_deg;
+      this.telemetry.toe[w.id] = ws.bump_steer_rad * (180.0 / Math.PI);
+      this.telemetry.isKerb[w.id] = ws.isKerb;
+      this.telemetry.z_road[w.id] = ws.z_road;
+      this.telemetry.kappa[w.id] = kappa;
+      this.telemetry.alpha[w.id] = alpha;
+    }
 
-      // Restoring Pitch moment
-      // P2a：删 0.15·(b−a) 近似（旧 F_aero_pitch）——分轴下压按其轴平面力臂作用：
-      //   前轴 y=+a 向下压 → 低头（−F_down_f·a）；后轴 y=−b 向下压 → 抬头
-      //   （+F_down_r·b）。俯仰沉浮 → 分轴车底净高/ge(h) 闭环 → 轴荷分配由弹簧
-      //   俯仰平衡自动闭合（不再需要偏置伪力矩）。CoP 取轴平面，未建模前翼/尾翼
-      //   相对轴平面的伸出量——几何量级合理近似，可由 ge 标定继续修正。
-      const M_aero_pitch = F_down_r * this.b - F_down_f * this.a;
-      /* P33 / 线 B · B1（2026-11-19）：**纵向惯性力矩**。
-         原式只有重力分量与气动力，**没有**纵向轮胎力 × 质心高这一项 ⇒
-         实测全力制动 1.19 g 时 |θ| 仅 0.03°、前后轴荷几乎不转移（物理上应
-         ΔFz ≈ m·ax·h_cg/wb ≈ 235·11.7·0.27/1.55 ≈ 480 N，实际只动了 ~110 N
-         且前后同向，是纯瞬态残差）。
-         该项是"刹车点头 / 加速抬头"的唯一来源，缺了它刹车/加速台架无意义。
-         `S_config.legacyPitchInertia === true` 可回退旧行为（逐位不变）作 A/B 对照。 */
-      /* 默认**关闭**（决策门，2026-11-19）：物理已验证（制动转移 477N vs 解析 469N），
-         但打开后圈速仿真里的车会打转（峰值侧偏角 87°）——驾驶员/轮胎模型跟不上载荷转移。
-         待 B4 轮胎同源 + 驾驶员模型升级后再翻默认。S.pitchInertia = true 显式开启。 */
-      const _pitchInertia = (this.S && this.S.pitchInertia !== false) ? SumFy_tire * this.h_cg : 0;
-      const SumM_pitch = (F_susp.FL + F_susp.FR) * this.a - (F_susp.RL + F_susp.RR) * this.b
-                       + F_gravity_slope * this.h_cg - F_drag * this.h_cg - C_pitch_damp * st.q + M_aero_pitch
-                       + _pitchInertia;
-       /* 线 B · P33 侧向（2026-11-19）：侧倾力矩的**簧下横向分量**。
-          原式 `SumFx·h_roll_arm` 把全部横向力（含簧下）都乘簧载臂——簧下质量
-          不随车身滚转（本模型里它只有垂向 DOF），其横向惯性力作用在**轮轴高**
-          （≈轮胎半径）而非簧载质心。实测口径偏差：formula +4.0% / baja +7.3%。
-          正确分解：M_roll_lat = mS·ay·hArm + mU·ay·(rTire − h_axis)。
-          `S.rollInertia === true` 显式开启（与 pitchInertia 同为 opt-in 决策门）。 */
-       let _rollInertia = SumFx * this.h_roll_arm;
-       if (this.S && this.S.rollInertia !== false) {
-         const mU_ax = 2 * (this.mU_f + this.mU_r);
-         const _rT = (this.S.front && this.S.front.tire && isFinite(this.S.front.tire.R))
-           ? this.S.front.tire.R / 1000 : 0.26;
-         const hU_ax = Math.max(0, _rT - this.h_roll_axis);
-         const ayNow = Math.abs(SumFx) > 1e-9 ? SumFx / this.m : 0;
-         _rollInertia = this.mSprung * ayNow * this.h_roll_arm + mU_ax * ayNow * hU_ax;
-         if (!Number.isFinite(_rollInertia)) _rollInertia = SumFx * this.h_roll_arm;
-       }
-       const SumM_roll  = (F_susp.FL - F_susp.FR) * (this.tF / 2.0)
-                        + (F_susp.RL - F_susp.RR) * (this.tR / 2.0)
-                        - _rollInertia - C_roll_damp * st.p;
-      const SumM_yaw   = SumMz_tire - C_yaw_damp * st.r;
-      
-      const d_u = SumFy / this.m - st.v * st.r - st.w * st.q;
-      const d_v = SumFx / this.m + st.u * st.r + st.w * st.p;
-      const d_w = SumFz / mBody;
-      
-      const d_q = SumM_pitch / this.I_pitch;
-      const d_p = SumM_roll / this.I_roll;
-      const d_r = SumM_yaw / this.I_yaw;
-      
-      st.u += d_u * dt;
-      st.v += d_v * dt;
-      st.w += d_w * dt;
-      st.q += d_q * dt;
-      st.p += d_p * dt;
-      st.r += d_r * dt;
-      
-      // Update orientation and position in global coordinate system
-      const v_world_X = -st.u * sPsi + st.v * cPsi;
-      const v_world_Y =  st.u * cPsi + st.v * sPsi;
-      
-      st.X += v_world_X * dt;
-      st.Y += v_world_Y * dt;
-      st.Z = Math.max(-0.25, Math.min(25.0, st.Z + st.w * dt));
-      st.theta = Math.max(-1.4, Math.min(1.4, st.theta + st.q * dt));
-      st.phi = Math.max(-1.2, Math.min(1.2, st.phi + st.p * dt));
-      st.psi += st.r * dt;
-      
-      this.telemetry.ax = SumFy / (this.m * 9.81);
-      this.telemetry.ay = -SumFx / (this.m * 9.81);
-      this.telemetry.az = SumFz / (mBody * 9.81);
-      this.telemetry.aero = { downF_f: F_down_f, downF_r: F_down_r, downF: F_down, drag: F_drag, geF: geF, geR: geR, hF: hAeroF, hR: hAeroR, drs: drsOn };
-      
-      /* ── S2（M20）· 轮胎松弛推进（子步末尾、每子步一次）────────────────────
-         用**解析精确指数** 1 − e^(−dt·vx/σ)，不是显式欧拉：
-         引擎侧 transient.py 的注释已实测「显式欧拉在 dt·vx/σ > 2 时发散，
-         dt=0.05 / vx=40 / σ=0.3 时比率高达 6.7」。解析解无条件稳定。
-         ⚠ 系数与轮无关（同一子步四轮共用），故提到轮循环外只算一次 exp。
-         ⚠ 必须在子步末尾统一推进：若在轮循环内逐轮推进，会让同一子步内
-           后算的轮"看到"别的轮已更新的状态，破坏对称性（左右不等价）。 */
-      if (this.relaxOn) {
-        const sigma = Math.max(0.3, tpStep.Ls);
-        const fRelax = 1.0 - Math.exp(-dt * Math.abs(st.u) / sigma);
-        for (const w of wheels) {
-          this.alphaLat[w.id] += (this._alphaSt[w.id] - this.alphaLat[w.id]) * fRelax;
-          this.kappaLat[w.id] += (this._kappaSt[w.id] - this.kappaLat[w.id]) * fRelax;
-        }
-      }
+    this._tcsEstimate = (ctrl.throttle <= 1e-6) ? 1 : ((_tcsCntRear > 0) ? (_tcsSumRear / _tcsCntRear) : 1);
+    const aeroRes = this._computeAeroAndMoments(st, f, wheelStates, F_susp, SumFx_tire, SumFy_tire, SumMz_tire, ctrl, cosA, sinA, normEff);
+    this._integrateAndRelax(st, f, useCoupledLong, _wImp, aeroRes, dt, cPsi, sPsi);
+  }
 
-      /* ★ 2026-11-20 · **发散兜底**（"卡死"的最后一道防线）。
-         飞坡落地这类极端工况曾把状态打成 NaN，而 NaN 会顺着后续每一帧传播，
-         界面表现就是"仿真卡死"——用户只能刷新重开。
-         这里在子步末做一次体检：一旦发现非有限值或明显越界的速度，回退到本子步
-         开始前的快照、清零速度，并累加 `telemetry.diverged` 计数。
-         效果：即使未来出现新的数值病态，仿真也能继续跑并把异常暴露在遥测里，
-         而不是整页冻住。正常工况永不触发 ⇒ 既有结果逐位不变。 */
-      {
-        const _s = this.state;
-        const _bad = !isFinite(_s.Z) || !isFinite(_s.w) || !isFinite(_s.theta) || !isFinite(_s.q)
-          || !isFinite(_s.phi) || !isFinite(_s.p) || !isFinite(_s.X) || !isFinite(_s.Y)
-          || !isFinite(_s.psi) || !isFinite(_s.u) || !isFinite(_s.v) || !isFinite(_s.r)
-          || Math.abs(_s.w) > 60 || Math.abs(_s.q) > 25;
-        if (_bad) {
-          if (this._stateSnap) {
-            for (const k of Object.keys(this._stateSnap)) _s[k] = this._stateSnap[k];
-          }
-          _s.w = 0; _s.q = 0; _s.p = 0; _s.r = 0; _s.v = 0;
-          if (!isFinite(_s.u)) _s.u = 0;
-          for (const id of ['FL', 'FR', 'RL', 'RR']) {
-            if (this.zw && !isFinite(this.zw[id])) this.zw[id] = 0;
-            if (this.vzw) this.vzw[id] = 0;
-          }
-          this.diverged = (this.diverged || 0) + 1;
-          this.telemetry.diverged = this.diverged;
-        }
-        this._stateSnap = null;      // 本子步快照用完即弃
-      }
+  step(ctrl, env, dt_sec) {
+    if (this._simStat) this._simStat.steps++;
+    const MAX_SUB_DT = 0.001; // 1000Hz Sub-stepping
+    let t_remain = Math.min(0.05, dt_sec);
+    const alpha_slope = env.grade || 0;
+    const cosA = Math.cos(alpha_slope), sinA = Math.sin(alpha_slope);
+    const f = this._buildStepFrameConfig(ctrl, env);
 
+    while (t_remain > 0) {
+      const dt = Math.min(MAX_SUB_DT, t_remain);
+      if (this._simStat) this._simStat.subSteps++;
+      this._stepSubstep(ctrl, env, f, cosA, sinA, dt);
       t_remain -= dt;
     }
   }

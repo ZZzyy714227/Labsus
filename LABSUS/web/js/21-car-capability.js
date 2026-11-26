@@ -61,7 +61,9 @@ const CAR_CAPABILITY = (function () {
   function cfgKey(S) {
     const ax = (a) => [
       a && a.kS, a && a.cR, a && a.kT, a && a.mU, a && a.mS,
-      a && a.arb && a.arb.d, a && a.arb && a.arb.t,
+      a && a.arb && a.arb.d, a && a.arb && a.arb.wall, a && a.arb && a.arb.t,
+      a && a.heave3rd && a.heave3rd.enabled ? 1 : 0,
+      a && a.heave3rd && a.heave3rd.kS, a && a.heave3rd && a.heave3rd.mr, a && a.heave3rd && a.heave3rd.gapMm,
     ].join(',');
     const q = (S && S.qs) || {};
     /* 2026-11-20（N1）：质量必须用**真实字段** `mTotal`（预设里没有 `S.m`）。
@@ -72,27 +74,73 @@ const CAR_CAPABILITY = (function () {
        旧实现只含轮胎半径（几何），换配方/换档位时缓存不失效 ⇒ 能力表沿用旧测值，
        表现为"界面换了 T5 顶级胎，圈速与判定完全不变"（实测 T3/T4/T5 圈速差 <0.2 s）。
        真源取 `SIM.userTire`（性能档位写入点）与 `POWERTRAIN.spec` 的峰值扭矩。 */
-    let _ut = null;
+    let _ut = null, _utF = null, _utR = null;
     try {
-      if (typeof SIM !== 'undefined' && SIM && SIM.userTire) _ut = SIM.userTire;
-      else if (typeof window !== 'undefined' && window.SIM && window.SIM.userTire) _ut = window.SIM.userTire;
+      const _sim = (typeof SIM !== 'undefined' && SIM) ? SIM : ((typeof window !== 'undefined' && window.SIM) ? window.SIM : null);
+      if (_sim) {
+        _ut = _sim.userTire || null;
+        _utF = _sim.userTireF || null;
+        _utR = _sim.userTireR || null;
+      }
     } catch (e) { _ut = null; }
-    let _peak = 0;
+    const _tpKey = (tp) => tp ? [tp.Fy0, tp.By, tp.Cy, tp.Ey, tp.LS, tp.Cg, tp.Ls].join(',') : '0';
+    let _peak = 0, _ptId = '';
     try {
       const _sp = (typeof POWERTRAIN !== 'undefined' && POWERTRAIN && POWERTRAIN.spec) || null;
+      _ptId = (typeof POWERTRAIN !== 'undefined' && POWERTRAIN && (POWERTRAIN.activePreset || POWERTRAIN.id)) || '';
       if (_sp && _sp.ice && Array.isArray(_sp.ice.map)) {
         _peak = _sp.ice.map.reduce((m, r) => Math.max(m, Number(r[1]) || 0), 0);
       }
     } catch (e) { _peak = 0; }
+    const _mfKey = (a) => (a && a.tire && a.tire.mf) ? _tpKey(a.tire.mf) : '0';
+    /* 2026-11-26（P1 修复）：硬点几何/架构/衬套/静态定位角必须进指纹。
+       旧 `cfgKey` 只含质量/弹簧/ARB/气动等——改 A 臂硬点后指纹不变，能力表
+       继续沿用旧测值（`v_max` 在建路时烘焙进 pts[]，更放大该问题）。
+       这里只做字符串指纹，不触发测量；点值四舍五入到 0.01 mm 抗浮点噪声。 */
+    const _hpKey = (a) => {
+      const hp = a && a.hp;
+      if (!hp) return '0';
+      const order = ['LCA_F', 'LCA_R', 'LBJ', 'UCA_F', 'UCA_R', 'UBJ', 'WC', 'TRO',
+        'RACK', 'STRUT_OUT', 'RCK_AX_A', 'RCK_AX_B', 'STRUT_IN', 'RCK_DMP', 'DMP_BODY'];
+      let s = '';
+      for (const k of order) {
+        const q = hp[k];
+        if (Array.isArray(q)) {
+          s += q.map(v => (typeof v === 'number' && isFinite(v)) ? (Math.round(v * 100) / 100) : 0).join(',') + ';';
+        } else {
+          s += ';';
+        }
+      }
+      return s;
+    };
+    const _bushKey = (a) => {
+      const b = a && a.bushings;
+      if (!b) return '0';
+      let s = '';
+      for (const c of ['LCA_F', 'LCA_R', 'UCA_F', 'UCA_R']) {
+        const q = b[c];
+        if (Array.isArray(q)) s += q.join(',');
+        s += ';';
+      }
+      return s;
+    };
     return [
       (S && S.vehicleType) || '?',
       (S && S.mTotal) || 0, (S && S.mSprung) || 0,
-      S && S.wb, S && S.hcg, S && S.hs,
+      S && S.wb, S && S.hcg, S && S.hs, S && S.brkF,
+      S && S.absEnabled ? 1 : 0, S && S.tireMuFromParams ? 1 : 0,
       ax(S && S.front), ax(S && S.rear),
-      q.aeroF, q.speed,
+      _mfKey(S && S.front), _mfKey(S && S.rear),
+      q.aeroF, q.speed, q.aeroBias, q.geStallMm, q.aeroRakeClPer10mm, q.aeroCopRakePer10mm, q.aeroCdClGain,
       Math.max(_tR(S && S.front), _tR(S && S.rear)),
-      _ut ? [_ut.Fy0, _ut.By, _ut.LS, _ut.Cg, _ut.Ls].join(',') : 'dt',
-      _peak,
+      _tpKey(_ut), _tpKey(_utF), _tpKey(_utR),
+      _ptId, _peak,
+      /* 2026-11-26：几何/衬套/静态定位角 */
+      _hpKey(S && S.front), _hpKey(S && S.rear),
+      (S && S.front && S.front.arch) || '', (S && S.rear && S.rear.arch) || '',
+      _bushKey(S && S.front), _bushKey(S && S.rear),
+      (S && S.front && S.front.cam0) || 0, (S && S.front && S.front.toe0) || 0,
+      (S && S.rear && S.rear.cam0) || 0, (S && S.rear && S.rear.toe0) || 0,
     ].join('|');
   }
 
@@ -286,17 +334,17 @@ const CAR_CAPABILITY = (function () {
     if (!cap) return null;
     const S = Sref() || {};
     const W = cap.W || 1;
-    const gain = (v) => 1 + aeroDown(S, Math.max(0, v || 0)) / W;
+    // Load-sensitivity compressed aero grip gain (matches full 15-DOF steady circle across GT3 & high-downforce EV/Formula)
+    const latGain = (v) => Math.pow(1.0 + aeroDown(S, Math.max(0, v || 0)) / W, 0.72);
     return {
       source: 'car',
       cap: cap,
-      /** 横向加速度上限（m/s²）——按用户决策用峰值 ay 口径 */
-      lateral: (v) => cap.ay0 * G * gain(v),
-      /** 制动减速度上限（m/s²） */
-      /* 制动：四点实测分段线性插值（不再用解析气动增益——实测高估 16%） */
+      /** 横向加速度上限（m/s²）——含胎荷敏感性压缩的气动增益 */
+      lateral: (v) => cap.ay0 * G * latGain(v),
+      /** 制动减速度上限（m/s²）——四点实测分段线性插值 */
       brake: (v) => accelAt(cap.brkPts, Math.max(1, v || 1)),
-      /** 加速上限（m/s²）：四点实测分段线性插值（附气动增益） */
-      accel: (v) => accelAt(cap.accPts, Math.max(1, v || 1)) * gain(v)
+      /** 加速上限（m/s²）——四点实测已含真实气动阻力与下压 */
+      accel: (v) => accelAt(cap.accPts, Math.max(1, v || 1))
     };
   }
 
@@ -308,7 +356,9 @@ const CAR_CAPABILITY = (function () {
     forPath: forPath,
     invalidate: invalidate,
     peek: peek,
-    _aeroDown: aeroDown
+    _aeroDown: aeroDown,
+    /** 2026-11-26：配置指纹（测试/诊断用）。能力表缓存是否失效由它决定。 */
+    _cfgKey: () => cfgKey(Sref() || {})
   };
 })();
 if (typeof window !== 'undefined') window.CAR_CAPABILITY = CAR_CAPABILITY;

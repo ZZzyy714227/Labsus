@@ -38,6 +38,12 @@ function hpSave(quiet){
     const key = HP_SAVE_KEY + "." + (S.vehicleType || "formula");
     localStorage.setItem(key, JSON.stringify(hpSnapshot()));
     localStorage.removeItem(HP_SAVE_KEY); // Clean up unnamespaced legacy cache
+    if (typeof SETUPS !== "undefined" && SETUPS && typeof SETUPS.saveDraft === "function" &&
+        SETUPS.isAutoDraftEnabled && SETUPS.isAutoDraftEnabled() &&
+        typeof window !== "undefined" && window.__LABSUS_BOOT_DONE &&
+        (!quiet || SETUPS.hasDraft(S.vehicleType) || (SETUPS.hasPin && SETUPS.hasPin(S.vehicleType)))) {
+      SETUPS.saveDraft("hardpoint", S.vehicleType);
+    }
     if(!quiet) setKcStatus("硬点已保存 "+new Date().toLocaleTimeString(), C.pathC);
   } catch(e){
     console.warn("hpSave failed",e);
@@ -86,8 +92,10 @@ function hpReset(){
     const vType = S.vehicleType || "formula";
     localStorage.removeItem(HP_SAVE_KEY + "." + vType);
     localStorage.removeItem(HP_SAVE_KEY);
+    if (typeof SETUPS !== "undefined" && SETUPS && typeof SETUPS.clearVehiclePersistence === "function") SETUPS.clearVehiclePersistence(vType);
+    else if (typeof SETUPS !== "undefined" && SETUPS && typeof SETUPS.clearDraft === "function") SETUPS.clearDraft(vType);
   } catch(e){}
-  loadVehiclePreset(S.vehicleType || "formula");
+  loadVehiclePreset(S.vehicleType || "formula", { factory: true });
   setKcStatus("已恢复出厂预设硬点", C.nodeFix);
 }
 function hpExport(){const blob=new Blob([JSON.stringify(hpSnapshot(),null,1)],

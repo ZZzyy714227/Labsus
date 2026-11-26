@@ -22,7 +22,7 @@ const TIRE_LAB = {
     Fy0: [1000, 20000], FzNom: [500, 10000], By: [8, 32], Cy: [1.0, 1.6], Ey: [-1.0, 0], LS: [0, 1], Cg: [0.2, 12]
   },
   // 基准胎压 p0 随车型（kPa）；缺省 180
-  PRESSURE_BASE: { formula: 160, gt3: 210, gt3_sport: 210, baja: 140 },
+  PRESSURE_BASE: { formula: 160, formula_ev: 155, lmp_hybrid: 175, gt3: 210, gt3_sport: 210, drift_v8: 195, baja: 140, trophy_truck: 135 },
   // 与 11-stages.js resolveTireParams 的 D 表一致（改这里不会改对拍锚，仅作表单缺省）
   MF_DEFAULTS: { Fy0: 5250, FzNom: 3500, By: 20, Cy: 1.2, Ey: -0.5, LS: 0.10, Cg: 6.0 },
 
@@ -72,10 +72,15 @@ const TIRE_LAB = {
     });
     const mf = (cfg && cfg.mf) || {};
     ["Fy0", "FzNom", "By", "Cy", "Ey", "LS", "Cg"].forEach(k => chk("mf." + k, mf[k], this.LIMITS[k]));
+    ["mfFront", "mfRear"].forEach(mk => {
+      if (cfg && cfg[mk] && typeof cfg[mk] === "object") {
+        ["Fy0", "FzNom", "By", "Cy", "Ey", "LS", "Cg"].forEach(k => chk(mk + "." + k, cfg[mk][k], this.LIMITS[k]));
+      }
+    });
     return { ok: errors.length === 0, errors };
   },
 
-  /* 应用覆盖层：写 S[axle].tire / kT / SIM.userTire；不触碰 VEHICLE_PRESETS */
+  /* 应用覆盖层：写 S[axle].tire / kT / SIM.userTire（及可选分轴 SIM.userTireF/R）；不触碰 VEHICLE_PRESETS */
   applyToState(cfg) {
     const a = cfg || this.active; if (!a) return;
     const p0 = this.pressureBase(S.vehicleType);
@@ -88,8 +93,17 @@ const TIRE_LAB = {
       });
       A.kT = A._kTBase * this.kTFactor(a[ax].p, p0);
     });
-    // MF 单组共用；LS 按前轴胎压修正
-    SIM.userTire = Object.assign(deepClone(a.mf), { p: a.front.p, LS: a.mf.LS * this.lSFactor(a.front.p, p0) });
+    const mfF = a.mfFront || a.mf;
+    const mfR = a.mfRear || a.mf;
+    // MF 兼容写入 SIM.userTire；存在分轴 MF 或不同前后胎压时同步写入 SIM.userTireF / SIM.userTireR
+    SIM.userTire = Object.assign(deepClone(mfF), { p: a.front.p, LS: mfF.LS * this.lSFactor(a.front.p, p0) });
+    if (a.mfFront || a.mfRear || Math.abs((a.front.p || p0) - (a.rear.p || p0)) > 1e-6) {
+      SIM.userTireF = Object.assign(deepClone(mfF), { p: a.front.p, LS: mfF.LS * this.lSFactor(a.front.p, p0) });
+      SIM.userTireR = Object.assign(deepClone(mfR), { p: a.rear.p, LS: mfR.LS * this.lSFactor(a.rear.p, p0) });
+    } else {
+      SIM.userTireF = null;
+      SIM.userTireR = null;
+    }
     /* 2026-11-20：优先用**传入**的 name（性能档位 seed 会带「档位T5·…」标记，
        若沿用旧 active.name 会把这标记抹掉 ⇒ 档位层误判成用户自定义）。 */
     const nm = (a && a.name) || (this.active && this.active.name) || null;
@@ -137,6 +151,8 @@ const TIRE_LAB = {
   restoreBuiltin() {
     this.active = null; this.persistActive();
     SIM.userTire = null;
+    SIM.userTireF = null;
+    SIM.userTireR = null;
     /* 2026-11-20（性能档位融合）：恢复内置 ⇒ 档位层回到 T3（内置胎就是引擎缺省 μ1.50） */
     try {
       if (typeof PERF !== 'undefined' && PERF && typeof PERF.onTireChanged === 'function') {
@@ -393,6 +409,11 @@ const TIRE_LAB = {
                   : (cfg.speedKmh || SLOPE_STAGE.speedKmh || 85);
         window.physicsEngine = new VehicleDynamics15DOF(S, SIM, (kmh * 1000) / 3600);
         SLOPE_STAGE.resetVehicle();  // 位置/姿态/omega 与新 Re 对齐（速度优先级与 openSlopeStage 一致）
+      }
+    } catch (e) {}
+    try {
+      if (typeof FSAE_STAGE !== "undefined" && FSAE_STAGE && FSAE_STAGE.active && typeof fsaeBuildSubEvent === "function") {
+        fsaeBuildSubEvent(FSAE_STAGE.activeSubEvent);
       }
     } catch (e) {}
   }

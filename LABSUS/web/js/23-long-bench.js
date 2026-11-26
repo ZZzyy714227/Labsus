@@ -125,7 +125,7 @@
       let tEnd = 0;
 
       for (let i = 0; i < maxSteps; i++) {
-        eng.step({ throttle: 0, brake: pedal, brakeBias: brakeBias, steer: 0, drs: false }, ENV_FLAT, dt);
+        eng.step({ throttle: 0, brake: pedal, brakeBias: brakeBias, abs: (o.abs !== undefined ? !!o.abs : false), steer: 0, drs: false }, ENV_FLAT, dt);
         tEnd = (i + 1) * dt;
         const dist = eng.state.Y - y0;
         const tel = eng.telemetry || {};

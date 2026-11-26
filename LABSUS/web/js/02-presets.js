@@ -37,7 +37,8 @@ const VEHICLE_PRESETS = {
       tire: { R: 230, W: 175, rim: 127, disc: 95, label: "18.0x6.0-10 HOOSIER FSAE" },
       cam0: -1.5, toe0: -0.05, mS: 91.5, mU: 12, kS: 105, kT: 180, cB: 6.0, cR: 11.0, tieTrim: 0,
       bushings: { LCA_F:[2500,2500,2500], LCA_R:[2500,2500,2500], UCA_F:[3500,3500,3500], UCA_R:[3500,3500,3500] },
-      arb: { d: 0, dy: 35, dz: 85, t: 0.60, G: 79000 }
+      arb: { d: 0, dy: 35, dz: 85, t: 0.60, G: 79000 },
+      heave3rd: { enabled: false, kS: 120, cB: 6, cR: 8, mr: 0.85, gapMm: 0 }
     },
     rear: {
       arch: "pushrod",
@@ -52,12 +53,13 @@ const VEHICLE_PRESETS = {
       tire: { R: 235, W: 205, rim: 127, disc: 95, label: "18.0x7.5-10 HOOSIER FSAE" },
       cam0: -1.75, toe0: 0.20, mS: 91.5, mU: 14, kS: 125, kT: 200, cB: 7.0, cR: 12.5, tieTrim: 0,
       bushings: { LCA_F:[2500,2500,2500], LCA_R:[2500,2500,2500], UCA_F:[3500,3500,3500], UCA_R:[3500,3500,3500] },
-      arb: { d: 0, dy: 30, dz: 80, t: 0.55, G: 79000 }
+      arb: { d: 0, dy: 30, dz: 80, t: 0.55, G: 79000 },
+      heave3rd: { enabled: false, kS: 120, cB: 6, cR: 8, mr: 0.85, gapMm: 0 }
     }
   },
   gt3: {
     name: "🏁 FIA GT3 赛车 (GT3 Race - 赛道低趴型)",
-    wb: 2600, hcg: 290, hs: 310, mTotal: 1250, mSprung: 1064,
+    wb: 2600, hcg: 290, hs: 310, mTotal: 1250, mSprung: 1064, absEnabled: true,
     limF: [-55, 60], limR: [-55, 60],
     qs: { gx: 0.0, gy: 1.8, speed: 220, aeroF: 3600, aeroBias: 0.45 },
     front: {
@@ -73,7 +75,8 @@ const VEHICLE_PRESETS = {
       tire: { R: 300, W: 265, rim: 228.6, disc: 180, label: "265/35R18 RACE SLICK" },
       cam0: -2.70, toe0: -0.15, mS: 574.3, mU: 45, kS: 120, kT: 260, cB: 9, cR: 14, tieTrim: 0,
       bushings: { LCA_F:[8000,8000,8000], LCA_R:[8000,8000,8000], UCA_F:[10000,10000,10000], UCA_R:[10000,10000,10000] },
-      arb: { d: 28, dy: 45, dz: 110, t: 0.65, G: 79000 }
+      arb: { d: 28, dy: 45, dz: 110, t: 0.65, G: 79000 },
+      heave3rd: { enabled: false, kS: 120, cB: 6, cR: 8, mr: 0.85, gapMm: 0 }
     },
     rear: {
       arch: "direct",
@@ -88,12 +91,13 @@ const VEHICLE_PRESETS = {
       tire: { R: 310, W: 285, rim: 228.6, disc: 180, label: "285/35R18 RACE REAR" },
       cam0: -2.80, toe0: 0.10, mS: 489.7, mU: 48, kS: 140, kT: 280, cB: 11, cR: 16, tieTrim: 0,
       bushings: { LCA_F:[8000,8000,8000], LCA_R:[8000,8000,8000], UCA_F:[10000,10000,10000], UCA_R:[10000,10000,10000] },
-      arb: { d: 26, dy: 40, dz: 105, t: 0.60, G: 79000 }
+      arb: { d: 26, dy: 40, dz: 105, t: 0.60, G: 79000 },
+      heave3rd: { enabled: false, kS: 120, cB: 6, cR: 8, mr: 0.85, gapMm: 0 }
     }
   },
   gt3_sport: {
     name: "🚗 FIA GT3 日常 (GT3 Sport - 街道运动型)",
-    wb: 2600, hcg: 450, hs: 470, mTotal: 1350, mSprung: 1164,
+    wb: 2600, hcg: 450, hs: 470, mTotal: 1350, mSprung: 1164, absEnabled: true,
     limF: [-70, 75], limR: [-70, 75],
     qs: { gx: 0.0, gy: 1.2, speed: 160, aeroF: 1500, aeroBias: 0.46 },
     front: {
@@ -109,7 +113,8 @@ const VEHICLE_PRESETS = {
       tire: { R: 322, W: 235, rim: 228.6, disc: 172, label: "235/40R18 SPORT ROAD" },
       cam0: -0.55, toe0: 0.10, mS: 628.9, mU: 45, kS: 80, kT: 200, cB: 6, cR: 10, tieTrim: 0,
       bushings: { LCA_F:[5000,5000,5000], LCA_R:[5000,5000,5000], UCA_F:[7000,7000,7000], UCA_R:[7000,7000,7000] },
-      arb: { d: 24, dy: 45, dz: 110, t: 0.60, G: 79000 }
+      arb: { d: 24, dy: 45, dz: 110, t: 0.60, G: 79000 },
+      heave3rd: { enabled: false, kS: 120, cB: 6, cR: 8, mr: 0.85, gapMm: 0 }
     },
     rear: {
       arch: "direct",
@@ -124,7 +129,8 @@ const VEHICLE_PRESETS = {
       tire: { R: 332, W: 255, rim: 228.6, disc: 175, label: "255/40R18 SPORT REAR" },
       cam0: -0.60, toe0: 0.15, mS: 535.1, mU: 48, kS: 90, kT: 220, cB: 7, cR: 12, tieTrim: 0,
       bushings: { LCA_F:[5000,5000,5000], LCA_R:[5000,5000,5000], UCA_F:[7000,7000,7000], UCA_R:[7000,7000,7000] },
-      arb: { d: 22, dy: 40, dz: 105, t: 0.55, G: 79000 }
+      arb: { d: 22, dy: 40, dz: 105, t: 0.55, G: 79000 },
+      heave3rd: { enabled: false, kS: 120, cB: 6, cR: 8, mr: 0.85, gapMm: 0 }
     }
   },
   baja: {
@@ -145,7 +151,8 @@ const VEHICLE_PRESETS = {
       tire: { R: 290, W: 180, rim: 127, disc: 95, label: "23x7-10 BAJA ALL-TERRAIN" },
       cam0: -0.50, toe0: 0.05, mS: 78, mU: 18, kS: 36, kT: 120, cB: 5.5, cR: 9.5, tieTrim: 0,
       bushings: { LCA_F:[1200,1200,1200], LCA_R:[1200,1200,1200], UCA_F:[1500,1500,1500], UCA_R:[1500,1500,1500] },
-      arb: { d: 0, dy: 45, dz: 120, t: 0.50, G: 79000 }
+      arb: { d: 0, dy: 45, dz: 120, t: 0.50, G: 79000 },
+      heave3rd: { enabled: false, kS: 120, cB: 6, cR: 8, mr: 0.85, gapMm: 0 }
     },
     rear: {
       arch: "direct",
@@ -160,7 +167,167 @@ const VEHICLE_PRESETS = {
       tire: { R: 290, W: 230, rim: 127, disc: 95, label: "23x10-10 BAJA ALL-TERRAIN REAR" },
       cam0: -0.30, toe0: 0.25, mS: 78, mU: 19, kS: 42, kT: 120, cB: 6.0, cR: 10.5, tieTrim: 0,
       bushings: { LCA_F:[1200,1200,1200], LCA_R:[1200,1200,1200], UCA_F:[1500,1500,1500], UCA_R:[1500,1500,1500] },
-      arb: { d: 0, dy: 40, dz: 110, t: 0.48, G: 79000 }
+      arb: { d: 0, dy: 40, dz: 110, t: 0.48, G: 79000 },
+      heave3rd: { enabled: false, kS: 120, cB: 6, cR: 8, mr: 0.85, gapMm: 0 }
+    }
+  },
+  formula_ev: {
+    name: "⚡ Formula-E 双电机电动方程式 (Pullrod + Heave第3元件)",
+    launchMode: "ev_instant_tv",
+    wb: 1620, hcg: 252, hs: 265, mTotal: 270, mSprung: 214, absEnabled: true, brkF: 0.56,
+    limF: [-42, 46], limR: [-42, 46],
+    qs: { gx: 0.0, gy: 1.75, speed: 125, aeroF: 1450, aeroBias: 0.46, geStallMm: 0, aeroRakeClPer10mm: 0.04 },
+    front: {
+      arch: "pullrod",
+      hp: {
+        LCA_F: [175.0, 120.0, 105.0], LCA_R: [175.0, -120.0, 115.0], LBJ: [555.0, 8.0, 120.0],
+        UCA_F: [225.0, 95.0, 280.0],  UCA_R: [225.0, -90.0, 285.0],  UBJ: [525.0, -14.0, 335.0],
+        WC: [615.0, 0.0, 235.0],     TRO: [530.0, -100.0, 155.0],   RACK: [180.0, -110.0, 150.0],
+        STRUT_OUT: [495.0, -10.0, 326.0], RCK_AX_A: [195.0, 18.0, 122.0], RCK_AX_B: [195.0, 68.0, 124.0],
+        STRUT_IN: [248.0, 42.0, 115.0], RCK_DMP: [188.0, 44.0, 178.0], DMP_BODY: [55.0, 44.0, 180.0]
+      },
+      strutOutAttach: "uca",
+      tire: { R: 235, W: 185, rim: 127, disc: 100, label: "18.0x6.5-10 FE ELECTRIC SLICK" },
+      cam0: -1.80, toe0: -0.08, mS: 102, mU: 13, kS: 115, kT: 190, cB: 7.0, cR: 12.0, tieTrim: 0,
+      bushings: { LCA_F:[3200,3200,3200], LCA_R:[3200,3200,3200], UCA_F:[4000,4000,4000], UCA_R:[4000,4000,4000] },
+      arb: { d: 14, dy: 35, dz: 85, t: 0.60, G: 79000 },
+      heave3rd: { enabled: true, kS: 185, cB: 8, cR: 12, mr: 0.90, gapMm: 0 }
+    },
+    rear: {
+      arch: "pushrod",
+      hp: {
+        LCA_F: [170.0, 120.0, 100.0], LCA_R: [170.0, -115.0, 110.0], LBJ: [540.0, 8.0, 115.0],
+        UCA_F: [220.0, 95.0, 275.0],  UCA_R: [220.0, -90.0, 280.0],  UBJ: [510.0, -12.0, 325.0],
+        WC: [595.0, 0.0, 235.0],     TRO: [515.0, -100.0, 150.0],   RACK: [175.0, -105.0, 145.0],
+        STRUT_OUT: [500.0, 8.0, 115.0], RCK_AX_A: [190.0, 15.0, 280.0], RCK_AX_B: [190.0, 65.0, 278.0],
+        STRUT_IN: [230.0, 40.0, 320.0], RCK_DMP: [130.0, 42.0, 300.0], DMP_BODY: [50.0, 42.0, 150.0]
+      },
+      strutOutAttach: "lca",
+      tire: { R: 235, W: 210, rim: 127, disc: 100, label: "18.0x8.0-10 FE ELECTRIC REAR" },
+      cam0: -1.60, toe0: 0.15, mS: 112, mU: 15, kS: 128, kT: 210, cB: 7.5, cR: 13.0, tieTrim: 0,
+      bushings: { LCA_F:[3200,3200,3200], LCA_R:[3200,3200,3200], UCA_F:[4000,4000,4000], UCA_R:[4000,4000,4000] },
+      arb: { d: 12, dy: 30, dz: 80, t: 0.55, G: 79000 },
+      heave3rd: { enabled: false, kS: 120, cB: 6, cR: 8, mr: 0.85, gapMm: 0 }
+    }
+  },
+  lmp_hybrid: {
+    name: "🚀 LMP1-H 勒芒混动原型车 (前推后拉+6800N地效)",
+    launchMode: "awd_boost_hole",
+    wb: 2950, hcg: 248, hs: 260, mTotal: 890, mSprung: 734, absEnabled: true, brkF: 0.62,
+    limF: [-38, 42], limR: [-38, 42],
+    qs: {
+      gx: 0.0, gy: 2.35, speed: 240, aeroF: 6800, aeroBias: 0.46,
+      geStallMm: 28, aeroRake0Mm: 4, aeroRakeClPer10mm: 0.08, aeroCopRakePer10mm: 0.025, aeroCdClGain: 0.16
+    },
+    front: {
+      arch: "pushrod",
+      hp: {
+        LCA_F: [240.0, 165.0, 110.0], LCA_R: [240.0, -165.0, 120.0], LBJ: [755.0, 10.0, 128.0],
+        UCA_F: [360.0, 125.0, 355.0], UCA_R: [360.0, -125.0, 365.0], UBJ: [705.0, -18.0, 415.0],
+        WC: [820.0, 0.0, 315.0], TRO: [705.0, -140.0, 185.0], RACK: [265.0, -160.0, 170.0],
+        STRUT_OUT: [685.0, 12.0, 136.0], RCK_AX_A: [300.0, 20.0, 370.0], RCK_AX_B: [300.0, 75.0, 368.0],
+        STRUT_IN: [352.0, 48.0, 408.0], RCK_DMP: [235.0, 50.0, 395.0], DMP_BODY: [115.0, 50.0, 245.0]
+      },
+      strutOutAttach: "lca",
+      tire: { R: 315, W: 305, rim: 228.6, disc: 195, label: "31/71-18 LMP MICHELIN SLICK" },
+      cam0: -2.80, toe0: -0.10, mS: 345, mU: 38, kS: 210, kT: 320, cB: 12.0, cR: 18.0, tieTrim: 0,
+      bushings: { LCA_F:[9000,9000,9000], LCA_R:[9000,9000,9000], UCA_F:[11000,11000,11000], UCA_R:[11000,11000,11000] },
+      arb: { d: 26, dy: 45, dz: 110, t: 0.70, G: 79000 },
+      heave3rd: { enabled: true, kS: 320, cB: 14, cR: 20, mr: 0.90, gapMm: 0 }
+    },
+    rear: {
+      arch: "pullrod",
+      hp: {
+        LCA_F: [250.0, 160.0, 115.0], LCA_R: [250.0, -160.0, 125.0], LBJ: [765.0, 8.0, 132.0],
+        UCA_F: [370.0, 120.0, 365.0], UCA_R: [370.0, -120.0, 372.0], UBJ: [715.0, -14.0, 422.0],
+        WC: [830.0, 0.0, 320.0], TRO: [715.0, -140.0, 190.0], RACK: [270.0, -155.0, 175.0],
+        STRUT_OUT: [685.0, -10.0, 412.0], RCK_AX_A: [260.0, 18.0, 132.0], RCK_AX_B: [260.0, 72.0, 134.0],
+        STRUT_IN: [318.0, 44.0, 125.0], RCK_DMP: [250.0, 46.0, 202.0], DMP_BODY: [95.0, 46.0, 205.0]
+      },
+      strutOutAttach: "uca",
+      tire: { R: 320, W: 325, rim: 228.6, disc: 195, label: "33/71-18 LMP MICHELIN REAR" },
+      cam0: -2.20, toe0: 0.15, mS: 389, mU: 40, kS: 225, kT: 340, cB: 13.0, cR: 19.0, tieTrim: 0,
+      bushings: { LCA_F:[9000,9000,9000], LCA_R:[9000,9000,9000], UCA_F:[11000,11000,11000], UCA_R:[11000,11000,11000] },
+      arb: { d: 24, dy: 40, dz: 105, t: 0.65, G: 79000 },
+      heave3rd: { enabled: true, kS: 350, cB: 15, cR: 22, mr: 0.90, gapMm: 0 }
+    }
+  },
+  drift_v8: {
+    name: "🔥 Formula Drift V8 漂移战车 (6.2L 暴扭 + 零后ARB)",
+    launchMode: "drift_burnout",
+    wb: 2650, hcg: 340, hs: 360, mTotal: 1220, mSprung: 1034, absEnabled: false, brkF: 0.68,
+    limF: [-55, 65], limR: [-55, 65],
+    qs: { gx: 0.0, gy: 1.35, speed: 155, aeroF: 1100, aeroBias: 0.56 },
+    front: {
+      arch: "direct",
+      hp: {
+        LCA_F: [210.0, 160.0, 125.0], LCA_R: [210.0, -160.0, 132.0], LBJ: [735.0, 15.0, 140.0],
+        UCA_F: [420.0, 110.0, 400.0], UCA_R: [420.0, -110.0, 405.0], UBJ: [665.0, -38.0, 455.0],
+        WC: [805.0, 0.0, 305.0], TRO: [675.0, -155.0, 205.0], RACK: [255.0, -175.0, 188.0],
+        STRUT_OUT: [565.0, 12.0, 158.0], RCK_AX_A: [340.0, 20.0, 380.0], RCK_AX_B: [340.0, 80.0, 378.0],
+        STRUT_IN: [360.0, 50.0, 450.0], RCK_DMP: [260.0, 55.0, 400.0], DMP_BODY: [345.0, 0.0, 625.0]
+      },
+      strutOutAttach: "lca",
+      tire: { R: 305, W: 255, rim: 228.6, disc: 185, label: "255/35R18 FD HIGH-ANGLE FRONT" },
+      cam0: -4.80, toe0: -0.45, mS: 575, mU: 45, kS: 135, kT: 270, cB: 11.0, cR: 16.0, tieTrim: 0,
+      bushings: { LCA_F:[8500,8500,8500], LCA_R:[8500,8500,8500], UCA_F:[9500,9500,9500], UCA_R:[9500,9500,9500] },
+      arb: { d: 32, dy: 45, dz: 110, t: 0.70, G: 79000 },
+      heave3rd: { enabled: false, kS: 120, cB: 6, cR: 8, mr: 0.85, gapMm: 0 }
+    },
+    rear: {
+      arch: "direct",
+      hp: {
+        LCA_F: [215.0, 155.0, 130.0], LCA_R: [215.0, -165.0, 135.0], LBJ: [740.0, 8.0, 142.0],
+        UCA_F: [430.0, 110.0, 405.0], UCA_R: [430.0, -110.0, 410.0], UBJ: [680.0, -18.0, 458.0],
+        WC: [810.0, 0.0, 310.0], TRO: [680.0, -140.0, 208.0], RACK: [260.0, -165.0, 190.0],
+        STRUT_OUT: [575.0, 10.0, 160.0], RCK_AX_A: [350.0, 20.0, 390.0], RCK_AX_B: [350.0, 80.0, 388.0],
+        STRUT_IN: [370.0, 50.0, 460.0], RCK_DMP: [270.0, 55.0, 410.0], DMP_BODY: [355.0, 0.0, 630.0]
+      },
+      strutOutAttach: "lca",
+      tire: { R: 310, W: 285, rim: 228.6, disc: 185, label: "285/35R18 FD SMOKE REAR" },
+      cam0: -0.40, toe0: 0.25, mS: 459, mU: 48, kS: 68, kT: 210, cB: 6.5, cR: 10.5, tieTrim: 0,
+      bushings: { LCA_F:[6000,6000,6000], LCA_R:[6000,6000,6000], UCA_F:[7500,7500,7500], UCA_R:[7500,7500,7500] },
+      arb: { d: 0, dy: 40, dz: 105, t: 0.60, G: 79000 },
+      heave3rd: { enabled: false, kS: 120, cB: 6, cR: 8, mr: 0.85, gapMm: 0 }
+    }
+  },
+  trophy_truck: {
+    name: "🦖 Baja Trophy Truck (7.0L V8 · ±165mm 巨行程)",
+    launchMode: "offroad_4l_crawl",
+    wb: 2850, hcg: 520, hs: 560, mTotal: 1420, mSprung: 1120, absEnabled: false, brkF: 0.56,
+    limF: [-140, 175], limR: [-140, 185],
+    qs: { gx: 0.0, gy: 1.15, speed: 125, aeroF: 0, aeroBias: 0.48 },
+    front: {
+      arch: "direct",
+      hp: {
+        LCA_F: [250.0, 180.0, 220.0], LCA_R: [250.0, -180.0, 235.0], LBJ: [940.0, 10.0, 245.0],
+        UCA_F: [300.0, 140.0, 480.0], UCA_R: [300.0, -140.0, 490.0], UBJ: [870.0, -22.0, 565.0],
+        WC: [1020.0, 0.0, 435.0], TRO: [900.0, -145.0, 310.0], RACK: [275.0, -165.0, 290.0],
+        STRUT_OUT: [680.0, 10.0, 275.0], RCK_AX_A: [340.0, 20.0, 510.0], RCK_AX_B: [340.0, 80.0, 508.0],
+        STRUT_IN: [360.0, 50.0, 580.0], RCK_DMP: [280.0, 55.0, 540.0], DMP_BODY: [420.0, 0.0, 860.0]
+      },
+      strutOutAttach: "lca",
+      tire: { R: 435, W: 315, rim: 215.9, disc: 170, label: "37x12.5R17 BAJA KRAWLER" },
+      cam0: -0.80, toe0: 0.05, mS: 540, mU: 70, kS: 52, kT: 180, cB: 22.0, cR: 26.0, tieTrim: 0,
+      bushings: { LCA_F:[1800,1800,1800], LCA_R:[1800,1800,1800], UCA_F:[2200,2200,2200], UCA_R:[2200,2200,2200] },
+      arb: { d: 24, dy: 55, dz: 135, t: 0.65, G: 79000 },
+      heave3rd: { enabled: false, kS: 120, cB: 6, cR: 8, mr: 0.85, gapMm: 0 }
+    },
+    rear: {
+      arch: "direct",
+      hp: {
+        LCA_F: [255.0, 180.0, 225.0], LCA_R: [255.0, -180.0, 240.0], LBJ: [945.0, 8.0, 250.0],
+        UCA_F: [305.0, 140.0, 485.0], UCA_R: [305.0, -140.0, 495.0], UBJ: [875.0, -18.0, 570.0],
+        WC: [1025.0, 0.0, 440.0], TRO: [905.0, -140.0, 315.0], RACK: [280.0, -160.0, 295.0],
+        STRUT_OUT: [685.0, 10.0, 280.0], RCK_AX_A: [345.0, 20.0, 515.0], RCK_AX_B: [345.0, 80.0, 513.0],
+        STRUT_IN: [365.0, 50.0, 585.0], RCK_DMP: [285.0, 55.0, 545.0], DMP_BODY: [425.0, 0.0, 865.0]
+      },
+      strutOutAttach: "lca",
+      tire: { R: 435, W: 335, rim: 215.9, disc: 170, label: "37x13.5R17 BAJA REAR" },
+      cam0: -0.50, toe0: 0.20, mS: 580, mU: 80, kS: 56, kT: 190, cB: 25.0, cR: 30.0, tieTrim: 0,
+      bushings: { LCA_F:[1800,1800,1800], LCA_R:[1800,1800,1800], UCA_F:[2200,2200,2200], UCA_R:[2200,2200,2200] },
+      arb: { d: 22, dy: 50, dz: 130, t: 0.60, G: 79000 },
+      heave3rd: { enabled: false, kS: 120, cB: 6, cR: 8, mr: 0.85, gapMm: 0 }
     }
   }
 };
@@ -185,7 +352,7 @@ const HP_META=[
 
 /* 全局活动仿真状态 (包含完整底盘与增量分析参数) */
 const S={
-  axis: "front", front: null, rear: null, vehicleType: "formula",
+  axis: "front", front: null, rear: null, vehicleType: "formula", launchMode: "f1_clutch_launch",
   mode:"kin", // 'kin' | 'rig' | 'quasi'
   /* M8（2026-09-20）：默认暂停。旧值 true 会让时域仿真在页面加载瞬间就开始积分
      （`S.play` 直接喂给 `simulate(dt)`），于是轮跳/外倾/侧偏角全都在跳：
@@ -195,17 +362,23 @@ const S={
   play:false, travel:0, roll:0, rack:0, swAngle:0, driveTorque:250, brakePedal:35,
   exc:"sine", excA:50, excF:0.25, steerExc:"off", stA:40, stF:0.12,
   bsU:70, bsD:75, kBS:1000,
-  road:"none", rA:15, rF:2.0, roadCls:"A", roadV:20,   /* M13/P6：ISO 8608 路面等级与车速（确定性信号不用）*/ wb:1620, hcg:290, hs:310, brkF:0.60,
+  road:"none", rA:15, rF:2.0, roadCls:"A", roadV:20,   /* M13/P6：ISO 8608 路面等级与车速（确定性信号不用）*/ wb:1620, hcg:290, hs:310, brkF:0.60, absEnabled:false,
   mTotal:240, mSprung:190,
   trMin:-60, trMax:65,
   
-  // 准静态工况增量参数
+  // 准静态与气动 Map 工况参数
   qs:{
     gx: 0.0,
     gy: 1.6,
     speed: 110,
     aeroF: 1200,
-    aeroBias: 0.48
+    aeroBias: 0.48,
+    geStallMm: 0,
+    aeroRake0Mm: 0,
+    aeroRakeClPer10mm: 0,
+    aeroCopRakePer10mm: 0,
+    aeroCopHeavePer10mm: 0,
+    aeroCdClGain: 0
   },
   
   // Baseline 快照比对
@@ -218,7 +391,7 @@ const S={
   t:0, simT:0, dyn:{on:false,z:0,v:0,load:0,fs:0,fd:0,pen:0,acc:0}
 };
 
-function loadVehiclePreset(type) {
+function loadVehiclePreset(type, opts) {
   /* G29：tirecustom: 前缀 → 轮胎工坊自定义条目（预设下拉复用同一 select） */
   if (typeof type === "string" && type.indexOf("tirecustom:") === 0) {
     if (typeof TIRE_LAB !== "undefined") TIRE_LAB.activateCustom(type.slice("tirecustom:".length));
@@ -231,12 +404,29 @@ function loadVehiclePreset(type) {
   }
   const p = VEHICLE_PRESETS[type];
   if(!p) return;
+  const isFactoryReset = !!(opts && opts.factory);
+  const prevVeh = S.vehicleType;
+  const bootDone = (typeof window !== "undefined" && !!window.__LABSUS_BOOT_DONE);
+  const canPersist = (typeof SETUPS !== "undefined" && SETUPS && !SETUPS._restoringDraft && !SETUPS._loadingSetup);
+
+  if (canPersist && isFactoryReset && typeof SETUPS.clearVehiclePersistence === "function") {
+    SETUPS.clearVehiclePersistence(type);
+  } else if (bootDone && canPersist && prevVeh && prevVeh !== type) {
+    /* 切换车型离开当前车前：若当前车有活跃调校或固化配置且开启自动保留，顺手存档当前车最新增量 */
+    if (SETUPS.isAutoDraftEnabled && SETUPS.isAutoDraftEnabled() &&
+        ((SETUPS.hasDraft && SETUPS.hasDraft(prevVeh)) || (SETUPS.hasPin && SETUPS.hasPin(prevVeh)))) {
+      SETUPS.saveDraft("veh_switch", prevVeh);
+    }
+  }
   S.vehicleType = type;
+  S.launchMode = p.launchMode || "f1_clutch_launch";
   S.wb = p.wb;
   S.hcg = p.hcg;
   S.hs = p.hs || (p.hcg + 20);
   S.mTotal = p.mTotal;
   S.mSprung = p.mSprung || (p.mTotal * 0.85);
+  S.brkF = (p.brkF != null) ? p.brkF : 0.60;
+  S.absEnabled = !!p.absEnabled;
   S.travel = 0; S.rack = 0; S.roll = 0; S.simT = 0;
   if(p.limF) {
     S.trMin = p.limF[0];
@@ -250,12 +440,26 @@ function loadVehiclePreset(type) {
     S.qs.speed = p.qs.speed || 120;
     S.qs.aeroF = p.qs.aeroF || 1000;
     S.qs.aeroBias = p.qs.aeroBias || 0.5;
+    S.qs.geStallMm = p.qs.geStallMm || 0;
+    S.qs.aeroRake0Mm = p.qs.aeroRake0Mm || 0;
+    S.qs.aeroRakeClPer10mm = p.qs.aeroRakeClPer10mm || 0;
+    S.qs.aeroCopRakePer10mm = p.qs.aeroCopRakePer10mm || 0;
+    S.qs.aeroCopHeavePer10mm = p.qs.aeroCopHeavePer10mm || 0;
+    S.qs.aeroCdClGain = p.qs.aeroCdClGain || 0;
   }
   
   /* F-39（2026-08-30）：deepClone 双轨收敛——统一走 deepClone（JSON 深拷贝），
    不再散布 JSON.parse(JSON.stringify(...))。 */
   S.front = deepClone(p.front);
   S.rear = deepClone(p.rear);
+  for (const ax of [S.front, S.rear]) {
+    if (ax && !ax.heave3rd) {
+      ax.heave3rd = { enabled: false, kS: 120, cB: 6, cR: 8, mr: 0.85, gapMm: 0 };
+    }
+    if (ax && ax.arch === "direct" && ax.heave3rd) {
+      ax.heave3rd.enabled = false;
+    }
+  }
 
   /* F-37（2026-08-30）：换车型必须清基线/引擎结果——旧实现 S.baseline 残留，
      Baseline Diff 拿旧车型曲线对比新车型；ENG/CH 结果同理。 */
@@ -288,17 +492,60 @@ function loadVehiclePreset(type) {
     VW.forEach(v => { sizeView(v); fitView(v); });
   }
 
+  const skipCrossLeakTire = bootDone && canPersist && !isFactoryReset && prevVeh && prevVeh !== type &&
+    SETUPS.hasSaved && SETUPS.hasSaved(prevVeh) && !SETUPS.hasSaved(type);
+  if (skipCrossLeakTire && typeof TIRE_LAB !== "undefined" && TIRE_LAB) {
+    TIRE_LAB.active = null;
+    if (typeof TIRE_LAB.persistActive === "function") TIRE_LAB.persistActive();
+    if (typeof SIM !== "undefined" && SIM) SIM.userTire = null;
+  }
+
   /* G29：换车型后重放自定义轮胎覆盖层（否则出厂胎覆盖用户胎） */
+  if (typeof SIM !== "undefined" && SIM) { SIM.userTireF = null; SIM.userTireR = null; }
   if (typeof TIRE_LAB !== "undefined" && TIRE_LAB.active) TIRE_LAB.syncAfterPreset();
   if (typeof TIRE_LAB !== "undefined") TIRE_LAB.refreshPresetSelect();
   /* G31：换车型会重建下拉 DOM 内容 → 重挂自定义动力 optgroup（覆盖层不受车型影响） */
   if (typeof POWERTRAIN !== "undefined") POWERTRAIN.refreshPresetSelect();
+  const isNewPlatform = ["formula_ev", "lmp_hybrid", "drift_v8", "trophy_truck"].includes(type);
+  if ((isNewPlatform || (opts && opts.applyPowertrain)) && !(opts && opts.skipPowertrain) &&
+      typeof VEHICLE_CLASSES !== "undefined" && VEHICLE_CLASSES && typeof VEHICLE_CLASSES.applyClassPowertrain === "function") {
+    if (typeof POWERTRAIN !== "undefined" && POWERTRAIN) POWERTRAIN._autoClassApplied = true;
+    VEHICLE_CLASSES.applyClassPowertrain(type, { keepTierLabel: true });
+  } else if (!isNewPlatform && !(opts && opts.applyPowertrain) && !(opts && opts.skipPowertrain) &&
+      typeof POWERTRAIN !== "undefined" && POWERTRAIN && POWERTRAIN._autoClassApplied && typeof POWERTRAIN.defaultSpec === "function") {
+    POWERTRAIN._autoClassApplied = false;
+    POWERTRAIN.setSpec(POWERTRAIN.defaultSpec());
+    S._ptSpec = null;
+    S._ptState = null;
+  }
+  if (typeof VEHICLE_CLASSES !== "undefined" && VEHICLE_CLASSES && typeof VEHICLE_CLASSES.syncUI === "function") {
+    VEHICLE_CLASSES.syncUI();
+  }
+  if (opts && opts.playStarter && typeof LABSUS_AUDIO !== "undefined" && LABSUS_AUDIO) {
+    if (type === "formula_ev") LABSUS_AUDIO.playQualChime();
+    else if (type === "drift_v8" || type === "trophy_truck") LABSUS_AUDIO.playOverrunPop(0.85, type);
+    else LABSUS_AUDIO.playShiftBark(true, type);
+  }
   if (typeof CAR3D_GL !== "undefined") CAR3D_GL.syncControlsUI();
+
+  if (bootDone && canPersist && typeof SETUPS.setLastVeh === "function") SETUPS.setLastVeh(type);
+  if (skipCrossLeakTire && typeof PERF !== "undefined" && PERF && typeof PERF.apply === "function") {
+    PERF.apply({ tire: 5 });
+  }
+  /* 切换回其他车型时：若该车有未撤销草稿或已固化预设（且非显式要求恢复出厂），自动还原该车调校 */
+  if (!isFactoryReset && bootDone && canPersist && typeof SETUPS.restoreVehicleIfSaved === "function") {
+    const res = SETUPS.restoreVehicleIfSaved(type);
+    if (res && res.restored) return;
+  }
+  if (typeof SETUPS !== "undefined" && SETUPS && typeof SETUPS.syncUiWidgets === "function") {
+    SETUPS.syncUiWidgets();
+  }
 }
 
 function initData(){
   const p = VEHICLE_PRESETS["formula"];
   S.vehicleType = "formula";
+  S.launchMode = p.launchMode || "f1_clutch_launch";
   S.wb = p.wb; S.hcg = p.hcg; S.hs = p.hs || (p.hcg + 20);
   S.mTotal = p.mTotal; S.mSprung = p.mSprung || (p.mTotal * 0.85);
   S.front = deepClone(p.front);   /* F-39：统一 deepClone */

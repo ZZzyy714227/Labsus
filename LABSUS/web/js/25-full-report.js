@@ -55,14 +55,31 @@
       } catch (e) {}
       return null;
     })();
+    function _mfAxle(axle, tireObj) {
+      if (tireObj && tireObj.mf && isFinite(tireObj.mf.Fy0)) return tireObj.mf;
+      try {
+        if (typeof SIM !== "undefined") {
+          const calKey = axle === "front" ? "tireCalibF" : "tireCalibR";
+          if (SIM[calKey] && isFinite(SIM[calKey].Fy0)) return SIM[calKey];
+          const utKey = axle === "front" ? "userTireF" : "userTireR";
+          if (SIM[utKey] && isFinite(SIM[utKey].Fy0)) return SIM[utKey];
+        }
+      } catch (e) {}
+      return mfTire;
+    }
+    const mfF = _mfAxle("front", tireF);
+    const mfR = _mfAxle("rear", tireR);
     function _tirePress(axle) {
       try {
         if (typeof TIRE_LAB !== "undefined" && TIRE_LAB && TIRE_LAB.active &&
             TIRE_LAB.active[axle] && isFinite(TIRE_LAB.active[axle].p)) return TIRE_LAB.active[axle].p;
       } catch (e) {}
       try {
-        if (axle === "front" && typeof SIM !== "undefined" && SIM.userTire && isFinite(SIM.userTire.p))
-          return SIM.userTire.p;
+        if (typeof SIM !== "undefined") {
+          const utKey = axle === "front" ? "userTireF" : "userTireR";
+          if (SIM[utKey] && isFinite(SIM[utKey].p)) return SIM[utKey].p;
+          if (axle === "front" && SIM.userTire && isFinite(SIM.userTire.p)) return SIM.userTire.p;
+        }
       } catch (e) {}
       const tt = (S[axle] && S[axle].tire) || {};
       return isFinite(tt.p) ? tt.p : null;
@@ -75,6 +92,13 @@
       if (S.rear && S.rear.hp && S.rear.hp.WC) trMm = Math.abs(S.rear.hp.WC[0]) * 2;
     } catch (e) {}
 
+    const _h3 = (ax) => {
+      const h = S[ax] && S[ax].heave3rd;
+      return h ? { enabled: !!h.enabled, kSNmm: fin(h.kS), cBNsmm: fin(h.cB), cRNsmm: fin(h.cR), mr: fin(h.mr), gapMm: fin(h.gapMm) } : null;
+    };
+    const perfDesc = (typeof PERF !== "undefined" && typeof PERF.describe === "function") ? PERF.describe() : null;
+    const perfApplied = !!(typeof SIM !== "undefined" && SIM.userTire);
+
     return {
       vehicleType: S.vehicleType || "?",
       vehicleName: preset.name || S.vehicleType || "Custom",
@@ -86,6 +110,30 @@
       hcgMm: fin(S.hcg),
       hsMm: fin(S.hs),
       brkF: fin(S.brkF),
+      absEnabled: !!(S.absEnabled),
+      compliance: {
+        enabled: S.complianceSteer === true,
+        front: {
+          steerDegPerKN: fin(S.front && S.front.compSteerDegPerKN),
+          longToeDegPerKN: fin(S.front && S.front.longCompToeDegPerKN),
+          camberDegPerKN: fin(S.front && S.front.camberCompDegPerKN)
+        },
+        rear: {
+          steerDegPerKN: fin(S.rear && S.rear.compSteerDegPerKN),
+          longToeDegPerKN: fin(S.rear && S.rear.longCompToeDegPerKN),
+          camberDegPerKN: fin(S.rear && S.rear.camberCompDegPerKN)
+        }
+      },
+      aeroMap: S.qs ? {
+        aeroF: fin(S.qs.aeroF),
+        aeroBias: fin(S.qs.aeroBias),
+        geStallMm: fin(S.qs.geStallMm),
+        aeroRake0Mm: fin(S.qs.aeroRake0Mm),
+        aeroRakeClPer10mm: fin(S.qs.aeroRakeClPer10mm),
+        aeroCopRakePer10mm: fin(S.qs.aeroCopRakePer10mm),
+        aeroCopHeavePer10mm: fin(S.qs.aeroCopHeavePer10mm),
+        aeroCdClGain: fin(S.qs.aeroCdClGain)
+      } : null,
       pressures: {
         front: _tirePress("front"),
         rear: _tirePress("rear")
@@ -98,7 +146,8 @@
         cRNsmm: fin(S.front && S.front.cR),
         kTNmm: fin(S.front && S.front.kT),
         arbMm: fin(S.front && S.front.arb && S.front.arb.d),
-        tire: { W: fin(tireF.W), R: fin(tireF.R), Fy0: fin(mfTire && mfTire.Fy0), FzNom: fin(mfTire && mfTire.FzNom), By: fin(mfTire && mfTire.By), Cy: fin(mfTire && mfTire.Cy), Ey: fin(mfTire && mfTire.Ey), LS: fin(mfTire && mfTire.LS), Cg: fin(mfTire && mfTire.Cg) },
+        heave3rd: _h3("front"),
+        tire: { W: fin(tireF.W), R: fin(tireF.R), Fy0: fin(mfF && mfF.Fy0), FzNom: fin(mfF && mfF.FzNom), By: fin(mfF && mfF.By), Cy: fin(mfF && mfF.Cy), Ey: fin(mfF && mfF.Ey), LS: fin(mfF && mfF.LS), Cg: fin(mfF && mfF.Cg), Ls: fin(mfF && mfF.Ls) },
         hp: S.front && S.front.hp ? JSON.parse(JSON.stringify(S.front.hp)) : null
       },
       rear: {
@@ -109,7 +158,8 @@
         cRNsmm: fin(S.rear && S.rear.cR),
         kTNmm: fin(S.rear && S.rear.kT),
         arbMm: fin(S.rear && S.rear.arb && S.rear.arb.d),
-        tire: { W: fin(tireR.W), R: fin(tireR.R), Fy0: fin(mfTire && mfTire.Fy0), FzNom: fin(mfTire && mfTire.FzNom), By: fin(mfTire && mfTire.By), Cy: fin(mfTire && mfTire.Cy), Ey: fin(mfTire && mfTire.Ey), LS: fin(mfTire && mfTire.LS), Cg: fin(mfTire && mfTire.Cg) },
+        heave3rd: _h3("rear"),
+        tire: { W: fin(tireR.W), R: fin(tireR.R), Fy0: fin(mfR && mfR.Fy0), FzNom: fin(mfR && mfR.FzNom), By: fin(mfR && mfR.By), Cy: fin(mfR && mfR.Cy), Ey: fin(mfR && mfR.Ey), LS: fin(mfR && mfR.LS), Cg: fin(mfR && mfR.Cg), Ls: fin(mfR && mfR.Ls) },
         hp: S.rear && S.rear.hp ? JSON.parse(JSON.stringify(S.rear.hp)) : null
       },
       powertrain: pt ? {
@@ -118,9 +168,13 @@
         splitFront: pt.splitFront,
         gearboxType: pt.gearbox && pt.gearbox.type,
         finalDrive: pt.gearbox && pt.gearbox.finalDrive,
-        diffType: pt.diff && pt.diff.type
+        diffType: pt.diff && pt.diff.type,
+        diffBias: fin(pt.diff && pt.diff.bias),
+        diffLockNm: fin(pt.diff && pt.diff.lockNm),
+        diffF: pt.diffF ? { type: pt.diffF.type, bias: fin(pt.diffF.bias), lockNm: fin(pt.diffF.lockNm) } : null,
+        diffR: pt.diffR ? { type: pt.diffR.type, bias: fin(pt.diffR.bias), lockNm: fin(pt.diffR.lockNm) } : null
       } : null,
-      perfTiers: (typeof PERF !== "undefined" && typeof PERF.describe === "function") ? PERF.describe() : null,
+      perfTiers: perfDesc ? Object.assign({}, perfDesc, { applied: perfApplied }) : null,
       workshop: {
         tire: (typeof SIM !== "undefined" && SIM.userTire) ? JSON.parse(JSON.stringify(SIM.userTire)) : null,
         powerSpec: (typeof POWERTRAIN !== "undefined" && POWERTRAIN.spec) ? {
@@ -140,7 +194,9 @@
       try { rebuild(); } catch (e) {}
     }
     const ev = (typeof calculateEvaluationData === "function") ? calculateEvaluationData() : null;
-    const bm = (typeof EVAL_BENCHMARKS !== "undefined") ? EVAL_BENCHMARKS : {};
+    const bm = (typeof getEvalBenchmarks === "function")
+      ? getEvalBenchmarks(S.vehicleType)
+      : ((typeof EVAL_BENCHMARKS !== "undefined") ? EVAL_BENCHMARKS : {});
     const kpis = [];
     let good = 0, warn = 0, bad = 0;
 
@@ -520,8 +576,71 @@
   /* --------------------------------------------------------------------------
    * 8. 试验场典型工况 + 上海赛道包络（可选 1 圈 15-DOF 实跑）
    * -------------------------------------------------------------------------- */
+  /* Phase 4.2：15-DOF 瞬态遥测分布统计器（试验场与赛道实跑共享） */
+  function _createTelemAcc() {
+    return {
+      n: 0, absF: 0, absR: 0, brk: 0, thr: 0, lift: 0,
+      corN: 0, usN: 0, osN: 0,
+      sumKappaAbsF: 0, sumKappaAbsR: 0,
+      minKappaF: 0, minKappaR: 0, maxAlphaDegF: 0, maxAlphaDegR: 0
+    };
+  }
+
+  function _sampleTelemAcc(acc, tel, ctrl) {
+    if (!acc || !tel) return;
+    acc.n++;
+    const abs = tel.absActive || {};
+    if (abs.FL || abs.FR) acc.absF++;
+    if (abs.RL || abs.RR) acc.absR++;
+    if (ctrl && ctrl.brake > 0.05) acc.brk++;
+    if (ctrl && ctrl.throttle > 0.05) acc.thr++;
+    const fz = tel.Fz || {};
+    const fzMin = Math.min(fz.FL ?? 999, fz.FR ?? 999, fz.RL ?? 999, fz.RR ?? 999);
+    if (fzMin < 5) acc.lift++;
+    const kp = tel.kappa || {};
+    const kF = 0.5 * ((kp.FL || 0) + (kp.FR || 0));
+    const kR = 0.5 * ((kp.RL || 0) + (kp.RR || 0));
+    acc.sumKappaAbsF += Math.abs(kF);
+    acc.sumKappaAbsR += Math.abs(kR);
+    if ((kp.FL || 0) < acc.minKappaF) acc.minKappaF = kp.FL || 0;
+    if ((kp.FR || 0) < acc.minKappaF) acc.minKappaF = kp.FR || 0;
+    if ((kp.RL || 0) < acc.minKappaR) acc.minKappaR = kp.RL || 0;
+    if ((kp.RR || 0) < acc.minKappaR) acc.minKappaR = kp.RR || 0;
+    const al = tel.alpha || {};
+    const aFDeg = 0.5 * (Math.abs(al.FL || 0) + Math.abs(al.FR || 0)) * (180 / Math.PI);
+    const aRDeg = 0.5 * (Math.abs(al.RL || 0) + Math.abs(al.RR || 0)) * (180 / Math.PI);
+    if (aFDeg > acc.maxAlphaDegF) acc.maxAlphaDegF = aFDeg;
+    if (aRDeg > acc.maxAlphaDegR) acc.maxAlphaDegR = aRDeg;
+    if (Math.abs(tel.ay || 0) > 0.35) {
+      acc.corN++;
+      if (aFDeg > aRDeg + 0.5) acc.usN++;
+      else if (aRDeg > aFDeg + 0.5) acc.osN++;
+    }
+  }
+
+  function _finalizeTelemAcc(acc) {
+    if (!acc || !acc.n) return null;
+    const n = acc.n, cn = acc.corN || 0;
+    return {
+      samples: n,
+      absPctF: +((acc.absF / n) * 100).toFixed(2),
+      absPctR: +((acc.absR / n) * 100).toFixed(2),
+      brakePhasePct: +((acc.brk / n) * 100).toFixed(1),
+      throttlePhasePct: +((acc.thr / n) * 100).toFixed(1),
+      insideLiftPct: +((acc.lift / n) * 100).toFixed(2),
+      kappaMeanAbsF: +(acc.sumKappaAbsF / n).toFixed(4),
+      kappaMeanAbsR: +(acc.sumKappaAbsR / n).toFixed(4),
+      kappaPeakNegF: +acc.minKappaF.toFixed(4),
+      kappaPeakNegR: +acc.minKappaR.toFixed(4),
+      alphaPeakDegF: +acc.maxAlphaDegF.toFixed(2),
+      alphaPeakDegR: +acc.maxAlphaDegR.toFixed(2),
+      understeerSharePct: cn ? +((acc.usN / cn) * 100).toFixed(1) : 0,
+      oversteerSharePct: cn ? +((acc.osN / cn) * 100).toFixed(1) : 0
+    };
+  }
+
   async function collectProvingAndCircuit(opts) {
-    const out = { provingGround: [], shanghaiEnvelope: null, shanghaiFullLap: null };
+    const out = { provingGround: [], shanghaiEnvelope: null, shanghaiFullLap: null, telemetrySummary: null };
     const simObj = (typeof SIM !== "undefined") ? SIM : null;
     if (!simObj || typeof StraightPath !== "function" || typeof VehicleDynamics15DOF !== "function" || typeof UniversalAutoPilot !== "function") {
       return out;
@@ -532,6 +651,7 @@
       { id: "undulating_road", name: "交叉波浪起伏路 (45km/h)", speedKmh: 45, maxSec: 12, maxY: 120, cfg: { speedKmh: 45, repeatCount: 6, undulatingWavelength: 9, undulatingAmplitude: 0.035, undulatingPhase: 180 } },
       { id: "split_mu", name: "对开路面稳定性 (70km/h)", speedKmh: 70, maxSec: 10, maxY: 185, cfg: { speedKmh: 70, repeatCount: 1, muLeft: 1.35, muRight: 0.28 } }
     ];
+    const pgAggAcc = _createTelemAcc();
 
     for (const sc of scens) {
       if (_cancelFlag) break;
@@ -543,11 +663,14 @@
         pilot.eng = eng;
         pilot.active = true;
         let maxBeta = 0, maxRoll = 0, maxAy = 0, maxSteer = 0, maxX = 0;
+        const scAcc = _createTelemAcc();
         const nSteps = Math.round(sc.maxSec * 60);
         for (let i = 0; i < nSteps; i++) {
           const ctrl = pilot.drive(eng.state, 1 / 60);
           eng.step(ctrl, { grade: 0, path, bumpNoise: 0 }, 1 / 60);
           const st = eng.state, tel = eng.telemetry || {};
+          _sampleTelemAcc(scAcc, tel, ctrl);
+          _sampleTelemAcc(pgAggAcc, tel, ctrl);
           const beta = Math.abs(Math.atan2(st.v, Math.max(1, st.u)) * 180 / Math.PI);
           maxBeta = Math.max(maxBeta, beta);
           maxRoll = Math.max(maxRoll, Math.abs((st.phi || 0) * 180 / Math.PI));
@@ -570,13 +693,15 @@
           maxBetaDeg: fin(maxBeta),
           maxSteerDeg: fin(maxSteer),
           maxLatOffsetM: fin(maxX),
-          spinFree: maxBeta < 15.0
+          spinFree: maxBeta < 15.0,
+          telemetrySummary: _finalizeTelemAcc(scAcc)
         });
       } catch (e) {
         out.provingGround.push({ id: sc.id, name: sc.name, error: e.message });
       }
       await _tick();
     }
+    out.telemetrySummary = _finalizeTelemAcc(pgAggAcc);
 
     // Shanghai Circuit theoretical envelope (takes ~10ms!)
     if (typeof buildShanghaiCircuit === "function") {
@@ -612,6 +737,7 @@
           });
           const pilot = new UniversalAutoPilot(S);
           pilot.setPath(P); pilot.eng = eng; pilot.active = true;
+          const lapAcc = _createTelemAcc();
           let lastS = 0, simT = 0, lapT = null, maxU = 0, maxAy = 0, maxBeta = 0, offTrack = 0;
           for (let i = 0; i < 60 * 220; i++) {
             if (_cancelFlag) break;
@@ -620,6 +746,7 @@
             simT += 1 / 60;
             const tp = P.getLookahead(eng.state.X, eng.state.Y, eng.state.u);
             const tel = eng.telemetry || {};
+            _sampleTelemAcc(lapAcc, tel, ctrl);
             maxU = Math.max(maxU, eng.state.u * 3.6);
             maxAy = Math.max(maxAy, Math.abs(tel.ay || 0));
             maxBeta = Math.max(maxBeta, Math.abs(Math.atan2(eng.state.v, Math.max(1, eng.state.u)) * 180 / Math.PI));
@@ -631,14 +758,17 @@
             lastS = tp.s;
             if (i % 360 === 359) await _tick();
           }
+          const lapTelem = _finalizeTelemAcc(lapAcc);
           out.shanghaiFullLap = {
             completed: lapT !== null,
             lapTimeSec: fin(lapT),
             topSpeedKmh: fin(maxU),
             peakAyG: fin(maxAy),
             maxBetaDeg: fin(maxBeta),
-            offTrackSamples: offTrack
+            offTrackSamples: offTrack,
+            telemetrySummary: lapTelem
           };
+          if (lapTelem) out.telemetrySummary = lapTelem;
         }
       } catch (e) {
         out.shanghaiEnvelope = { error: e.message };
@@ -692,7 +822,9 @@
 
     if (rep.fsae && !rep.fsae.skipped) {
       const f = rep.fsae;
-      insights.push(`[FSAE 动态赛实测] 总分 ${fmt(f.total275, 1)} / 275.0 (75m 加速 ${fmt(f.accel && f.accel.finalTime, 3)}s/${fmt(f.accel && f.accel.pts, 1)}分 · 八字绕环 ${fmt(f.skidpad && f.skidpad.finalTime, 3)}s/${fmt(f.skidpad && f.skidpad.pts, 1)}分 · FSG 单圈 ${fmt(f.autocrossFsg && f.autocrossFsg.finalTime, 2)}s/${fmt(f.autocrossFsg && f.autocrossFsg.pts, 1)}分)。`);
+      const vt = String((rep.vehicle && rep.vehicle.vehicleType) || "").toLowerCase();
+      const tag = (vt === "gt3" || vt === "gt3_sport") ? "标准化动态科目(FSAE 标尺)" : "FSAE 动态赛实测";
+      insights.push(`[${tag}] 总分 ${fmt(f.total275, 1)} / 275.0 (75m 加速 ${fmt(f.accel && f.accel.finalTime, 3)}s/${fmt(f.accel && f.accel.pts, 1)}分 · 八字绕环 ${fmt(f.skidpad && f.skidpad.finalTime, 3)}s/${fmt(f.skidpad && f.skidpad.pts, 1)}分 · FSG 单圈 ${fmt(f.autocrossFsg && f.autocrossFsg.finalTime, 2)}s/${fmt(f.autocrossFsg && f.autocrossFsg.pts, 1)}分)。`);
     }
 
     return insights;
@@ -711,7 +843,7 @@
     L.push(`> 生成时间: ${rep.generatedAt} | 测试总耗时: ${(rep.elapsedMs / 1000).toFixed(2)} s | 车型平台: **${v.vehicleName}** (\`${v.vehicleType}\`)`);
     L.push(``);
     L.push(`## 🤖 给 AI 工程助手的提示词（可直接整份粘贴分析）`);
-    L.push(`请基于以下完整的 LABSUS 15-DOF 多体动力学、K&C 运动学、台架测试与 FSAE/赛道闭环实测数据，从**机械平衡、悬架硬点几何、刚度阻尼匹配、制动分配与圈速瓶颈**五个维度给出具体可落地的定量调校方案（精确到弹簧刚度 N/mm、ARB 直径 mm、brkF、前后硬点 Z/Y 微调 mm）：`);
+    L.push(`请基于以下完整的 LABSUS 15-DOF 多体动力学、K&C 运动学、台架测试与标准化/赛道闭环实测数据，从**机械平衡、悬架硬点几何、刚度阻尼匹配、气动与第 3 元件、制动分配与圈速瓶颈**五个维度给出具体可落地的定量调校方案：`);
     L.push(``);
 
     L.push(`## 0. 自动工程诊断摘要`);
@@ -724,6 +856,12 @@
     L.push(`| 整车总质量 / 簧载质量 | ${fmt(v.mTotalKg, 0)} / ${fmt(v.mSprungKg, 0)} kg | 轴距 / 前后轮距 | ${fmt(v.wbMm, 0)} / ${fmt(v.trackFrontMm, 0)} / ${fmt(v.trackRearMm, 0)} mm |`);
     L.push(`| 质心高 hcg / 簧载质心高 hs | ${fmt(v.hcgMm, 0)} / ${fmt(v.hsMm, 0)} mm | 前轴制动分配比 brkF | ${fmt(v.brkF, 2)} |`);
     L.push(`| 前悬架 (${v.front && v.front.arch}) | kS=${fmt(v.front && v.front.kSNmm, 0)} N/mm, cR=${fmt(v.front && v.front.cRNsmm, 1)} Ns/mm, ARB=${fmt(v.front && v.front.arbMm, 1)} mm | 后悬架 (${v.rear && v.rear.arch}) | kS=${fmt(v.rear && v.rear.kSNmm, 0)} N/mm, cR=${fmt(v.rear && v.rear.cRNsmm, 1)} Ns/mm, ARB=${fmt(v.rear && v.rear.arbMm, 1)} mm |`);
+    if ((v.front && v.front.heave3rd) || (v.rear && v.rear.heave3rd)) {
+      const hf = (v.front && v.front.heave3rd) || {}, hr = (v.rear && v.rear.heave3rd) || {};
+      const fTxt = hf.enabled ? `kS=${fmt(hf.kSNmm, 0)} gap=${fmt(hf.gapMm, 1)}mm` : "关闭";
+      const rTxt = hr.enabled ? `kS=${fmt(hr.kSNmm, 0)} gap=${fmt(hr.gapMm, 1)}mm` : "关闭";
+      L.push(`| 第 3 元件 Heave/3rd | 前 ${fTxt} / 后 ${rTxt} | 气动 Aero Map | aeroF=${fmt(v.aeroMap && v.aeroMap.aeroF, 0)} N · bias=${fmt(v.aeroMap && v.aeroMap.aeroBias, 2)} · stall=${fmt(v.aeroMap && v.aeroMap.geStallMm, 1)} mm |`);
+    }
     L.push(`| 前轮胎 (${fmt(v.front && v.front.tire && v.front.tire.W, 0)}mm, R=${fmt(v.front && v.front.tire && v.front.tire.R, 0)}mm) | Fy0=${fmt(v.front && v.front.tire && v.front.tire.Fy0, 0)}N / FzNom=${fmt(v.front && v.front.tire && v.front.tire.FzNom, 0)}N / LS=${fmt(v.front && v.front.tire && v.front.tire.LS, 2)} | 动力架构 | ${v.powertrain ? `${v.powertrain.architecture} / ${v.powertrain.drive} / diff=${v.powertrain.diffType}` : "内置等效力矩模型"} |`);
     L.push(``);
 
@@ -813,6 +951,10 @@
         const fl = rep.tracks.shanghaiFullLap;
         L.push(`- **上海赛道 15-DOF 实跑**: ${fl.completed ? `✅ 完赛 ${fmt(fl.lapTimeSec, 2)} s` : "未完成全圈"} · 极速 ${fmt(fl.topSpeedKmh, 1)} km/h · 峰值 ay=${fmt(fl.peakAyG, 2)} g · 出界=${fl.offTrackSamples}`);
       }
+      if (rep.tracks.telemetrySummary) {
+        const ts = rep.tracks.telemetrySummary;
+        L.push(`- **15-DOF 动态遥测分布** (${ts.samples} 步): ABS 介入 前/后 ${ts.absPctF}%/${ts.absPctR}% · 弯中不足/过度占比 ${ts.understeerSharePct}%/${ts.oversteerSharePct}% · 滑移峰值 前/后 ${ts.kappaPeakNegF}/${ts.kappaPeakNegR} · 内轮卸荷率 ${ts.insideLiftPct}%`);
+      }
       L.push(``);
     }
 
@@ -837,14 +979,19 @@
       includeFsc: false,
       includeProving: true,
       includeShanghaiLap: false,
+      applyPerfTiers: false,
       onProgress: null
     }, opts || {});
+
+    if (o.applyPerfTiers && typeof PERF !== "undefined" && typeof PERF.apply === "function") {
+      try { PERF.apply(); } catch (e) {}
+    }
 
     const reportProgress = (pct, text) => {
       if (typeof o.onProgress === "function") {
         try { o.onProgress(pct, text); } catch (e) {}
       }
-      updateModalProgress(pct, text);
+      if (api._ui && api._ui.updateProgress) api._ui.updateProgress(pct, text);
     };
 
     const tStart = (typeof performance !== "undefined") ? performance.now() : Date.now();
@@ -904,383 +1051,68 @@
       report.insights = buildEngineeringInsights(report);
       report.markdown = toMarkdown(report);
       _lastReport = report;
+      _diagHash(report);
       reportProgress(100, `✅ 全量分析完成（耗时 ${(report.elapsedMs / 1000).toFixed(2)} s）`);
-      renderModalContent(report);
+      if (api._ui && api._ui.renderContent) api._ui.renderContent(report);
       return report;
     } finally {
       _busy = false;
     }
   }
 
-  /* --------------------------------------------------------------------------
-   * 12. 一键全量分析模态弹窗 UI（自动注入样式与 DOM，兼容 v4 与 fullchassis 双入口）
-   * -------------------------------------------------------------------------- */
-  function ensureStylesAndModal() {
-    if (typeof document === "undefined") return null;
-    if (!document.getElementById("fullReportStyle")) {
-      const st = document.createElement("style");
-      st.id = "fullReportStyle";
-      st.textContent = `
-        .fr-backdrop{position:fixed;inset:0;z-index:100000;background:rgba(5,9,16,0.82);backdrop-filter:blur(6px);display:none;align-items:center;justify-content:center;padding:20px;font-family:var(--font-ui,Inter,sans-serif);color:#e6edf3}
-        .fr-backdrop.show{display:flex}
-        .fr-box{width:min(1180px,96vw);height:min(860px,92vh);background:#0d1117;border:1px solid #30363d;border-radius:12px;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 24px 72px rgba(0,0,0,0.65)}
-        .fr-hd{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 18px;background:#161b22;border-bottom:1px solid #30363d;flex-wrap:wrap}
-        .fr-title{font-size:15px;font-weight:800;color:#f0f6fc;display:flex;align-items:center;gap:8px}
-        .fr-opts{display:flex;align-items:center;gap:10px;font-size:11.5px;color:#8b949e;flex-wrap:wrap}
-        .fr-opts label{display:inline-flex;align-items:center;gap:4px;cursor:pointer;color:#c9d1d9}
-        .fr-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-        .fr-btn{background:#21262d;border:1px solid #30363d;color:#e6edf3;border-radius:6px;padding:6px 12px;font-size:12px;font-weight:600;cursor:pointer;transition:all .15s}
-        .fr-btn:hover{background:#30363d}
-        .fr-btn.pri{background:linear-gradient(135deg,#2563eb,#7c3aed);border-color:#60a5fa;color:#fff}
-        .fr-btn.ai{background:#059669;border-color:#34d399;color:#fff}
-        .fr-btn.cls{background:rgba(248,81,73,0.15);border-color:rgba(248,81,73,0.45);color:#ff7b72}
-        .fr-prog-wrap{padding:8px 18px;background:#0d1117;border-bottom:1px solid #21262d;display:flex;align-items:center;gap:12px}
-        .fr-prog-bar{flex:1;height:8px;background:#21262d;border-radius:999px;overflow:hidden}
-        .fr-prog-fill{height:100%;width:0%;background:linear-gradient(90deg,#3b82f6,#10b981);transition:width .2s ease}
-        .fr-prog-txt{font-size:11.5px;color:#7ee787;font-family:monospace;min-width:280px}
-        .fr-tabs{display:flex;gap:6px;padding:8px 18px;background:#161b22;border-bottom:1px solid #30363d}
-        .fr-tab{background:transparent;border:1px solid #30363d;color:#8b949e;border-radius:6px;padding:4px 12px;font-size:12px;font-weight:600;cursor:pointer}
-        .fr-tab.on{background:#1f6feb;border-color:#58a6ff;color:#fff}
-        .fr-body{flex:1;min-height:0;overflow-y:auto;padding:16px 20px}
-        .fr-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px;margin-bottom:14px}
-        .fr-card{background:#161b22;border:1px solid #30363d;border-radius:8px;padding:12px 14px}
-        .fr-card h4{margin:0 0 8px 0;font-size:12.5px;color:#79c0ff;border-bottom:1px solid rgba(255,255,255,0.08);padding-bottom:5px}
-        .fr-kv{display:flex;justify-content:space-between;font-size:11.5px;padding:3px 0;color:#8b949e;font-family:monospace;gap:8px}
-        .fr-kv b{color:#e6edf3;text-align:right}
-        .fr-insight{background:rgba(56,139,253,0.1);border-left:3px solid #58a6ff;padding:8px 12px;border-radius:4px;font-size:12px;line-height:1.55;margin-bottom:6px;color:#e6edf3}
-        .fr-ai{margin:6px 0 2px}
-        .fr-ai textarea{width:100%;min-height:110px;margin:6px 0;background:#0e1520;color:#dbe6f3;
-          border:1px solid #30363d;border-radius:6px;padding:8px;font:12px/1.5 ui-monospace,monospace;resize:vertical}
-        .fr-ai .err{color:#ef7b7b;font-size:12px;margin:4px 0}
-        .fr-ai table,.fr-compare{width:100%;border-collapse:collapse;font-size:12px;margin:6px 0}
-        .fr-ai th,.fr-ai td,.fr-compare th,.fr-compare td{border-bottom:1px solid #21262d;padding:3px 6px;text-align:left}
-        .fr-ai-verdict{margin:6px 0;color:#79c0ff;font-size:12px}
-        .fr-pre{width:100%;height:100%;min-height:460px;background:#010409;border:1px solid #30363d;border-radius:8px;padding:14px;color:#c9d1d9;font:12px/1.55 monospace;resize:none;box-sizing:border-box}
-      `;
-      document.head.appendChild(st);
-    }
-
-    let modal = document.getElementById("fullReportModal");
-    if (!modal) {
-      modal = document.createElement("div");
-      modal.id = "fullReportModal";
-      modal.className = "fr-backdrop";
-      modal.innerHTML = `
-        <div class="fr-box">
-          <div class="fr-hd">
-            <div class="fr-title">🚀 一键全量分析与终极数据报告</div>
-            <div class="fr-opts">
-              <label><input type="checkbox" id="frOptFsae" checked> 含 FSAE 三项赛</label>
-              <label><input type="checkbox" id="frOptFsc"> 含 FSC 744m</label>
-              <label><input type="checkbox" id="frOptProving" checked> 含试验场快检</label>
-              <label><input type="checkbox" id="frOptShanghai"> 含上海赛道实跑(耗时+25s)</label>
-            </div>
-            <div class="fr-actions">
-              <button class="fr-btn pri" id="frRunBtn">▶ 重新全面分析</button>
-              <button class="fr-btn ai" id="frCopyAiBtn">🤖 复制 AI 完整提示词报告</button>
-              <button class="fr-btn" id="frExportMdBtn">📄 导出 .md</button>
-              <button class="fr-btn" id="frExportJsonBtn">📦 导出 .json</button>
-              <button class="fr-btn" id="frExportHtmlBtn">🖨 导出 HTML 报告</button>
-              <button class="fr-btn cls" id="frCloseBtn">✖ 关闭</button>
-            </div>
-          </div>
-          <div class="fr-prog-wrap">
-            <div class="fr-prog-bar"><div class="fr-prog-fill" id="frProgFill"></div></div>
-            <div class="fr-prog-txt" id="frProgTxt">准备就绪</div>
-          </div>
-          <div class="fr-ai">
-            <button class="fr-btn ai" id="frAiToggleBtn">🧠 导入 AI 优化方案（闭环）</button>
-            <div id="frAiPanel" style="display:none">
-              <textarea id="frAiInput" spellcheck="false" placeholder="把 AI 返回的 LABSUS_PROPOSAL_V1 JSON 粘贴到这里（支持 json 围栏与前后解释文字）"></textarea>
-              <div class="fr-actions">
-                <button class="fr-btn" id="frAiCheckBtn">① 校验并预览</button>
-                <button class="fr-btn pri" id="frAiApplyBtn">② 应用并复跑</button>
-                <button class="fr-btn" id="frAiRollbackBtn">↺ 回滚上一轮</button>
-              </div>
-              <div id="frAiPreview"></div>
-              <div id="frAiResult"></div>
-            </div>
-          </div>
-          <div class="fr-tabs">
-            <button class="fr-tab on" data-frtab="summary">📊 工程诊断总览</button>
-            <button class="fr-tab" data-frtab="markdown">🤖 AI Markdown 原文</button>
-            <button class="fr-tab" data-frtab="json">📦 完整 JSON 数据</button>
-          </div>
-          <div class="fr-body" id="frBody"></div>
-        </div>`;
-      document.body.appendChild(modal);
-
-      modal.querySelector("#frCloseBtn").onclick = closeModal;
-      modal.querySelector("#frRunBtn").onclick = () => runFromUI();
-      modal.querySelector("#frCopyAiBtn").onclick = () => copyMarkdown();
-      modal.querySelector("#frExportMdBtn").onclick = () => downloadText("md");
-      modal.querySelector("#frExportJsonBtn").onclick = () => downloadText("json");
-      modal.querySelector("#frExportHtmlBtn").onclick = () => downloadText("html");
-      const aiTg = modal.querySelector("#frAiToggleBtn");
-      if (aiTg) aiTg.onclick = () => {
-        const p = modal.querySelector("#frAiPanel");
-        if (p) p.style.display = (p.style.display === "none" || !p.style.display) ? "block" : "none";
+  /* ── hash 自查（G37，2026-11-24）─────────────────────────────────────────
+     同一台车、没改过任何参数，两次分析的 hash 却变了 ⇒ 有模块状态在两次之间
+     "自己长出来"（典型：轮胎/动力工坊懒初始化）。这种漂移会让 AI 回灌永远对不上号，
+     却极难复现。所以每次分析后：把本次 setup 存 localStorage，与上次逐字段比对，
+     变了就 console.warn 出**具体哪个字段**——下次再遇到，控制台直接就是答案。 */
+  const DIAG_KEY = "labsus-report-hashdbg-v1";
+  function _diagHash(rep) {
+    if (typeof REPORT_PACKAGE === "undefined" || !REPORT_PACKAGE.toAnalysis) return;
+    let a = null;
+    try { a = REPORT_PACKAGE.toAnalysis(rep); a.hash = REPORT_PACKAGE.hash(a); } catch (e) { return; }
+    let prev = null;
+    try { prev = JSON.parse(localStorage.getItem(DIAG_KEY) || "null"); } catch (e) { prev = null; }
+    if (prev && prev.h && prev.h !== a.hash) {
+      const diffs = [];
+      const walk = (x, y, p) => {
+        if (diffs.length >= 8) return;
+        if (typeof x !== "object" || typeof y !== "object" || x === null || y === null) {
+          if (JSON.stringify(x) !== JSON.stringify(y)) diffs.push(p + ": " + JSON.stringify(x) + " → " + JSON.stringify(y));
+          return;
+        }
+        const keys = new Set(Object.keys(x).concat(Object.keys(y)));
+        keys.forEach(k => walk(x[k], y[k], p ? p + "." + k : k));
       };
-      const aiCheck = modal.querySelector("#frAiCheckBtn");
-      if (aiCheck) aiCheck.onclick = () => aiCheckProposal();
-      const aiApply = modal.querySelector("#frAiApplyBtn");
-      if (aiApply) aiApply.onclick = () => aiApplyProposal();
-      const aiRoll = modal.querySelector("#frAiRollbackBtn");
-      if (aiRoll) aiRoll.onclick = () => aiRollbackRound();
-      modal.querySelectorAll(".fr-tab").forEach(btn => {
-        btn.onclick = () => {
-          _activeTab = btn.dataset.frtab;
-          modal.querySelectorAll(".fr-tab").forEach(x => x.classList.toggle("on", x === btn));
-          if (_lastReport) renderModalContent(_lastReport);
-        };
-      });
-    }
-    return modal;
-  }
-
-  function updateModalProgress(pct, text) {
-    if (typeof document === "undefined") return;
-    const fill = document.getElementById("frProgFill");
-    const txt = document.getElementById("frProgTxt");
-    if (fill) fill.style.width = `${Math.max(0, Math.min(100, pct))}%`;
-    if (txt) txt.textContent = text;
-  }
-
-  function renderModalContent(rep) {
-    if (typeof document === "undefined" || !rep) return;
-    const body = document.getElementById("frBody");
-    if (!body) return;
-
-    if (_activeTab === "markdown") {
-      body.innerHTML = `<textarea class="fr-pre" readonly>${(rep.markdown || "").replace(/</g, "&lt;")}</textarea>`;
-      return;
-    }
-    if (_activeTab === "json") {
-      const clean = Object.assign({}, rep);
-      delete clean.markdown;
-      body.innerHTML = `<textarea class="fr-pre" readonly>${JSON.stringify(clean, null, 2).replace(/</g, "&lt;")}</textarea>`;
-      return;
-    }
-
-    const v = rep.vehicle || {}, sk = rep.staticKC || {}, r = rep.ride || {}, la = rep.lateral || {}, lo = rep.longitudinal || {}, cp = rep.capability || {}, f = rep.fsae || {};
-    const insHtml = (rep.insights || []).map(s => `<div class="fr-insight">${s.replace(/</g, "&lt;")}</div>`).join("");
-    const kv = (k, val) => `<div class="fr-kv"><span>${k}</span><b>${val}</b></div>`;
-
-    body.innerHTML = `
-      <div style="margin-bottom:14px;">${insHtml}</div>
-      <div class="fr-grid">
-        <div class="fr-card">
-          <h4>🏎️ 车型与 K&C 静态总评</h4>
-          ${kv("车型平台", `${v.vehicleName} (${v.vehicleType})`)}
-          ${kv("总质量 / 簧载 / 轴距", `${fmt(v.mTotalKg, 0)}kg / ${fmt(v.mSprungKg, 0)}kg / ${fmt(v.wbMm, 0)}mm`)}
-          ${kv("K&C 综合评分", `${fmt(sk.overallScore, 0)} / 100 (🟢${sk.counts.good} 🟡${sk.counts.warn} 🔴${sk.counts.bad})`)}
-          ${kv("准静态 TLLTD / 侧倾梯度", `${fmt(sk.quasiStatic && sk.quasiStatic.tlltdPct, 1)}% / ${fmt(sk.quasiStatic && sk.quasiStatic.rollGradDegPerG, 2)} °/g`)}
-          ${kv("不足转向梯度", `${fmt(sk.quasiStatic && sk.quasiStatic.usGradDegPerG, 2)} °/g`)}
-        </div>
-        <div class="fr-card">
-          <h4>🌊 垂向平顺性与模态台架</h4>
-          ${kv("阶跃 T63 / 超调", `${fmt(r.step && r.step.t63Ms, 0)} ms / ${fmt(r.step && r.step.overshootPct, 1)}%`)}
-          ${kv("扫频共振峰 / 传递率", `${fmt(r.sweep && r.sweep.peakFreqHz, 1)} Hz / ${fmt(r.sweep && r.sweep.peakTrans, 2)}x`)}
-          ${kv("扫频等效阻尼比 ζ", fmt(r.sweep && r.sweep.zeta, 3))}
-          ${kv("ISO-C 车身 RMS (60km/h)", `${fmt(r.randomIsoC60kmh && r.randomIsoC60kmh.bodyRmsMm, 2)} mm`)}
-          ${kv("去阻尼主频", `${fmt(r.freeDecayNoDamp && r.freeDecayNoDamp.dominantFreqHz, 2)} Hz`)}
-        </div>
-        <div class="fr-card">
-          <h4>🌀 横向与纵向台架</h4>
-          ${kv("定圆极限峰值 ay", `${fmt(la.skidpadLimit && la.skidpadLimit.peakAyG, 3)} g`)}
-          ${kv("实测多车速侧倾梯度", `${fmt(la.rollGradientDegPerG, 3)} °/g`)}
-          ${kv("阶跃转向超调 / 上升", `${fmt(la.steerStep && la.steerStep.overshootPct, 1)}% / ${fmt(la.steerStep && la.steerStep.riseTimeMs, 0)} ms`)}
-          ${kv("100→0 km/h 制动距离", `${fmt(lo.brake100kmh && lo.brake100kmh.stopDistM, 2)} m (推荐 brkF=${fmt(lo.brakeBiasSweep && lo.brakeBiasSweep.bestBias, 2)})`)}
-          ${kv("能力包络 (ay / brk / acc)", `${fmt(cp.ayMaxG, 2)}g / ${fmt((cp.brakePeakMs2 || 0) / 9.81, 2)}g / ${fmt((cp.accelPeakMs2 || 0) / 9.81, 2)}g`)}
-        </div>
-        <div class="fr-card">
-          <h4>🏆 FSAE 赛场 & 赛道评估</h4>
-          ${f.skipped ? kv("FSAE 三项赛", "已跳过") : (
-            kv("75m 直线加速", `${fmt(f.accel && f.accel.finalTime, 3)}s (${fmt(f.accel && f.accel.pts, 1)} / 100)`) +
-            kv("八字绕环 Skidpad", `${fmt(f.skidpad && f.skidpad.finalTime, 3)}s (${fmt(f.skidpad && f.skidpad.pts, 1)} / 75)`) +
-            kv("FSG 单圈 Autocross", `${fmt(f.autocrossFsg && f.autocrossFsg.finalTime, 2)}s (${fmt(f.autocrossFsg && f.autocrossFsg.pts, 1)} / 100)`) +
-            kv("FSAE 组合总分", `${fmt(f.total275, 1)} / 275.0`)
-          )}
-          ${rep.tracks && rep.tracks.shanghaiEnvelope ? kv("上海赛道包络圈速", `${fmt(rep.tracks.shanghaiEnvelope.theoreticalLapSec, 2)} s`) : ""}
-        </div>
-      </div>
-    `;
-  }
-
-  function openAndRun() {
-    const modal = ensureStylesAndModal();
-    if (!modal) return;
-    modal.classList.add("show");
-    runFromUI();
-  }
-
-  function runFromUI() {
-    const g = id => { const el = document.getElementById(id); return el ? !!el.checked : false; };
-    runAll({
-      includeFsae: document.getElementById("frOptFsae") ? g("frOptFsae") : true,
-      includeFsc: g("frOptFsc"),
-      includeProving: document.getElementById("frOptProving") ? g("frOptProving") : true,
-      includeShanghaiLap: g("frOptShanghai")
-    });
-  }
-
-  function closeModal() {
-    _cancelFlag = true;
-    const modal = document.getElementById("fullReportModal");
-    if (modal) modal.classList.remove("show");
-  }
-
-  /* 三件套（P2）：优先走 REPORT_PACKAGE（自包含 HTML / ANALYSIS_V2 / AI 提示词） */
-  function _pkg() {
-    if (!_lastReport) return null;
-    if (typeof REPORT_PACKAGE === "undefined" || typeof REPORT_PACKAGE.build !== "function") return null;
-    try { return REPORT_PACKAGE.build(_lastReport); } catch (e) { return null; }
-  }
-
-  function copyMarkdown() {
-    const pkg = _pkg();
-    const text = pkg ? pkg.markdown : (_lastReport && _lastReport.markdown);
-    if (!text) return;
-    if (typeof navigator !== "undefined" && navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(() => {
-        updateModalProgress(100, "📋 已复制 AI 提示词（" + (pkg ? "ANALYSIS_V2 三件套" : "旧版 Markdown") + "）到剪贴板");
-      }).catch(() => {});
-    }
-  }
-
-  function downloadText(ext) {
-    if (!_lastReport || typeof document === "undefined") return;
-    const pkg = _pkg();
-    const isHtml = (ext === "html"), isJson = (ext === "json");
-    let content, mime, suffix = "";
-    if (isHtml) {
-      content = pkg ? pkg.html : "";
-      mime = "text/html;charset=utf-8";
-    } else if (isJson) {
-      if (pkg) { content = pkg.json; } else {
-        const clean = Object.assign({}, _lastReport); delete clean.markdown;
-        content = JSON.stringify(clean, null, 2);
+      try { walk(prev.setup || {}, (a.setup || {}), ""); } catch (e) { /* noop */ }
+      if (diffs.length) {
+        console.warn("[LABSUS] ⚠ 同一台车两次分析的 hash 变了：" + prev.h + " → " + a.hash +
+          "\n参数变了的地方（最多 8 条）：\n  " + diffs.join("\n  "));
+      } else {
+        console.warn("[LABSUS] ⚠ hash 变了但 setup 完全相同：" + prev.h + " → " + a.hash +
+          "（差异在 sections/insights，通常是某个可选赛段/台架这次没跑）");
       }
-      mime = "application/json;charset=utf-8";
-    } else {
-      content = pkg ? pkg.markdown : (_lastReport.markdown || "");
-      mime = "text/markdown;charset=utf-8";
     }
-    if (!content) return;
-    if (pkg && pkg.hash) suffix = "_" + pkg.hash;
-    const blob = new Blob([content], { type: mime });
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = `LABSUS_FullReport_${(_lastReport.vehicle && _lastReport.vehicle.vehicleType) || "car"}${suffix}_${Date.now()}.${ext}`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+    try { localStorage.setItem(DIAG_KEY, JSON.stringify({ h: a.hash, ts: Date.now(), setup: a.setup })); } catch (e) { /* noop */ }
   }
 
-  /* --------------------------------------------------------------------------
-   * AI 回灌闭环（P3/P4）：解析 → 校验预览 → 人确认 → 应用 → 复跑 → 对比 → 回滚
-   * -------------------------------------------------------------------------- */
-  let _pendingProposal = null, _pendingAnalysis = null;
-
-  function _loopAnalysis() {
-    const pkg = _pkg();
-    if (pkg && pkg.analysis) return pkg.analysis;
-    if (typeof REPORT_PACKAGE !== "undefined" && REPORT_PACKAGE && REPORT_PACKAGE.toAnalysis && _lastReport) {
-      const a = REPORT_PACKAGE.toAnalysis(_lastReport);
-      a.hash = REPORT_PACKAGE.hash(a);
-      return a;
-    }
-    return null;
-  }
-
-  function _aiEl(id) { return (typeof document !== "undefined") ? document.getElementById(id) : null; }
-
-  function _fmtCmp(v) {
-    if (v == null || typeof v !== "number" || !isFinite(v)) return "—";
-    const a = Math.abs(v);
-    return a >= 100 ? v.toFixed(0) : (a >= 10 ? v.toFixed(1) : (a >= 1 ? v.toFixed(2) : v.toFixed(3)));
-  }
-
-  function _compareHTML(cmp) {
-    if (!cmp) return "";
-    const rows = cmp.rows.map(r => '<tr><td>' + r.label + '</td><td>' + _fmtCmp(r.from) +
-      '</td><td>' + _fmtCmp(r.to) + '</td><td>' + (r.delta == null ? "—" : (r.delta > 0 ? "+" : "") + _fmtCmp(Math.abs(r.delta))) +
-      '</td><td>' + r.verdict + '</td></tr>').join("");
-    return '<table class="fr-compare"><thead><tr><th>指标</th><th>改前</th><th>改后</th><th>Δ</th><th>判定</th></tr></thead><tbody>' +
-      rows + '</tbody></table><div class="fr-ai-verdict">本轮：改善 ' + cmp.improved + ' 项 / 变差 ' + cmp.worsened + ' 项 · ' +
-      (cmp.verdict === "overall-better" ? "✅ 整体变好" : (cmp.verdict === "overall-worse" ? "⚠ 整体变差" : "≈ 基本持平")) + '</div>';
-  }
-
-  function aiCheckProposal() {
-    if (typeof AI_LOOP === "undefined") return;
-    const pv = _aiEl("frAiPreview"), ta = _aiEl("frAiInput");
-    const parsed = AI_LOOP.parse(ta ? ta.value : "");
-    _pendingAnalysis = _loopAnalysis();
-    if (!parsed.ok) {
-      _pendingProposal = null;
-      if (pv) pv.innerHTML = '<div class="err">✖ ' + parsed.errors.join("；") + '</div>';
-      return;
-    }
-    const v = AI_LOOP.validate(parsed.proposal, _pendingAnalysis || {});
-    _pendingProposal = v.ok ? parsed.proposal : null;
-    if (pv) pv.innerHTML = AI_LOOP.previewHTML(parsed.proposal, _pendingAnalysis || {});
-    updateModalProgress(100, v.ok ? "✅ 方案校验通过：" + v.accepted.length + " 条待应用（点 ② 应用并复跑）"
-                                  : "✖ 方案校验未通过（整份不会应用，见预览）");
-  }
-
-  async function aiApplyProposal() {
-    if (typeof AI_LOOP === "undefined") return;
-    const box = _aiEl("frAiResult");
-    if (!_pendingProposal) { if (box) box.innerHTML = '<div class="err">✖ 请先点「① 校验并预览」</div>'; return; }
-    const n = (_pendingProposal.changes || []).length;
-    if (typeof confirm === "function" && !confirm("将应用 " + n + " 条参数变更，并自动复跑全量分析（约 5 s）。\n确认应用？")) return;
-    updateModalProgress(5, "🧠 应用 AI 方案…");
-    const res = await AI_LOOP.runRound(_pendingProposal, _pendingAnalysis, {
-      onProgress: (p, t) => updateModalProgress(p, t)
-    });
-    if (!res.ok) { if (box) box.innerHTML = '<div class="err">✖ ' + res.error + '</div>'; return; }
-    _lastReport = res.after || _lastReport;
-    renderModalContent(_lastReport);
-    if (box) {
-      box.innerHTML = '<div class="fr-ai-result">' + _compareHTML(res.compare) +
-        '<div class="fr-ai-verdict">✅ 已应用 ' + (res.apply ? res.apply.applied.length : 0) +
-        ' 条并复跑；第 ' + (res.historyRecord ? res.historyRecord.iteration : "?") +
-        ' 轮已存档（可回滚）。</div></div>';
-    }
-    updateModalProgress(100, "✅ 闭环完成：参数已应用 + 全量分析已复跑");
-  }
-
-  function aiRollbackRound() {
-    if (typeof AI_LOOP === "undefined") return;
-    const box = _aiEl("frAiResult");
-    const h = AI_LOOP.historyList();
-    if (!h.length || !h[0].snapshot) { if (box) box.innerHTML = '<div class="err">✖ 没有可回滚的轮次</div>'; return; }
-    if (typeof confirm === "function" && !confirm("回滚到上一轮应用前的参数，并重新复跑分析？")) return;
-    const ok = AI_LOOP.restore(h[0].snapshot);
-    AI_LOOP.historyPush({ ts: new Date().toISOString(), rolledBackTo: h[0].ts, changes: [], compare: null });
-    if (box) box.innerHTML = ok ? '<div class="fr-ai-verdict">↺ 已回滚到上一轮快照，正在复跑…</div>'
-                              : '<div class="err">✖ 回滚失败（快照不可用）</div>';
-    if (ok) runFromUI();
-  }
-
-  function bindTopButton() {
-    if (typeof document === "undefined") return;
-    const btn = document.getElementById("fullReportBtn");
-    if (btn) btn.onclick = openAndRun;
-  }
 
   const api = {
     runAll,
-    openAndRun,
-    closeModal,
+    openAndRun: null,
+    closeModal: null,
     toMarkdown,
-    getLastReport: () => _lastReport
+    getLastReport: () => _lastReport,
+    _ui: null,
+    _ctx: {
+      fin,
+      fmt,
+      getLast: () => _lastReport,
+      setLast: (r) => { _lastReport = r; },
+      isBusy: () => _busy,
+      setCancel: (v) => { _cancelFlag = !!v; }
+    }
   };
 
   global.FULL_REPORT = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
-
-  if (typeof document !== "undefined") {
-    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", bindTopButton);
-    else bindTopButton();
-  }
 })(typeof window !== "undefined" ? window : globalThis);

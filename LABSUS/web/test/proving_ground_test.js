@@ -71,7 +71,7 @@ const sb = {
   devicePixelRatio: 1,
   localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
   navigator: { userAgent: 'node', maxTouchPoints: 0 },
-  location: { href: 'http://127.0.0.1:714/dwb-pro-fullchassis.html', protocol: 'http:', search: '' },
+  location: { href: 'http://127.0.0.1:714/dwb-pro-v4.html', protocol: 'http:', search: '' },
   fetch: () => Promise.reject(new Error('no network in test')),
   alert: () => {}, confirm: () => true, prompt: () => null,
   addEventListener: () => {}, removeEventListener: () => {},
@@ -104,8 +104,9 @@ const ctx = vm.createContext(sb);
 // Load files 01 through 11
 const files = [
   '01-core.js', '02-presets.js', '03-mechanism.js', '04-dynamics.js',
-  '05-scene3d.js', '06-ui-panels.js', '07-plots.js', '08-interact.js',
-  '09-track.js', '10-eval.js', '10b-vehicle-core.js', '11-stages.js'
+  '05-scene3d.js', '05a-viewport2d.js', '06-ui-panels.js', '06b-engine-client.js', '06c-analysis-panels.js',
+  '07-plots.js', '08-interact.js', '09-track.js', '09b-track-stage.js',
+  '10-eval.js', '10a-track-paths.js', '10b-vehicle-core.js', '11-stages.js', '11b-slope-render.js', '11b-stage-slope.js'
 ];
 
 for (const f of files) {

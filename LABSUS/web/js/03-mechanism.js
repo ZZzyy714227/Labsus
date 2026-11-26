@@ -331,10 +331,10 @@ function solveStaticLinkLoads(pts, wc, cp, fCp){
   return out;
 }
 
-/* 由衬套刚度（SIM.bushCalib 优先 → 预设 bushings）推导轴向柔度转向系数 [°/kN] */
-function deriveComplianceSteer(axis){
+/* 共享柔度静力增量解算器：沿衬套刚度（SIM.bushCalib 优先 → 预设 bushings）施加接地点力并返回 dToe/dCam [°] */
+function _solveStaticComplianceDelta(axis, fCp, cpOffsetY) {
   const st=S&&S[axis], M=axis==="front"?SIM.FR:SIM.RR;
-  if(!st||!M||!M.n||typeof solveKin!=="function") return 0.4;
+  if(!st||!M||!M.n||typeof solveKin!=="function") return null;
   const cal=(SIM.bushCalib&&SIM.bushCalib[axis])||null;
   const bp=st.bushings||{};
   const kOf=(node,def)=>{
@@ -359,10 +359,8 @@ function deriveComplianceSteer(axis){
       STRUT_BASE:cpy(P(isDirect?"DMP_BODY":"STRUT_IN")), ST_O:cpy(P("STRUT_OUT"))
     };
     const wc0=cpy(P("WC"));
-    // +1000 N 向外侧向力作用在胎印中心后 22 mm（含气动拖距力矩）
-    const fLat=[1000, 0, 0];
-    const cpApp=[m0.cp[0], m0.cp[1]-22, m0.cp[2]];
-    const mags=solveStaticLinkLoads(pts, wc0, cpApp, fLat);
+    const cpApp=[m0.cp[0], m0.cp[1]+(cpOffsetY||0), m0.cp[2]];
+    const mags=solveStaticLinkLoads(pts, wc0, cpApp, fCp);
     const nodes=["LCA_F","LCA_R","UCA_F","UCA_R","RACK"];
     const ends=[pts.LBJ, pts.LBJ, pts.UBJ, pts.UBJ, pts.TRO];
     nodes.forEach((id, idx)=>{
@@ -376,10 +374,7 @@ function deriveComplianceSteer(axis){
     });
     solveKin(M, wc0[2], 80, 1e-6);
     const m1=metrics(M,axis);
-    const dToe=m1.toe - m0.toe;
-    // 侧向受载引起向减小侧偏角方向偏转 → 不足转向系数（正值表示增加不足转向）
-    const mag=axis==="front" ? abs(dToe) : abs(dToe)*0.65;
-    return clamp(+(Math.max(0.02, mag)).toFixed(4), 0.02, 2.5);
+    return { dToe: m1.toe - m0.toe, dCam: m1.cam - m0.cam };
   }finally{
     ["LCA_F","LCA_R","UCA_F","UCA_R","RACK"].forEach(id=>{
       const N=M.n[M.idx[id]], b=bakPos[id];
@@ -387,6 +382,28 @@ function deriveComplianceSteer(axis){
     });
     loadState(M,saved);
   }
+}
+
+/* 由衬套刚度推导轴向侧向柔度转向系数 [°/kN] */
+function deriveComplianceSteer(axis){
+  const r=_solveStaticComplianceDelta(axis, [1000, 0, 0], -22);
+  if(!r) return 0.4;
+  const mag=axis==="front" ? abs(r.dToe) : abs(r.dToe)*0.65;
+  return clamp(+(Math.max(0.02, mag)).toFixed(4), 0.02, 2.5);
+}
+
+/* Phase 4.5：由衬套刚度推导制动纵向柔顺束角系数 [°/kN braking]（正值=制动束角内收） */
+function deriveComplianceLongSteer(axis){
+  const r=_solveStaticComplianceDelta(axis, [0, -1000, 0], 0);
+  if(!r || !isFinite(r.dToe)) return 0.0;
+  return clamp(+(r.dToe).toFixed(4), -2.5, 2.5);
+}
+
+/* Phase 4.5：由衬套刚度推导侧向外倾柔顺退化系数 [°/kN lateral]（正值=弯中外倾正向退化） */
+function deriveComplianceCamber(axis){
+  const r=_solveStaticComplianceDelta(axis, [-1000, 0, 0], 0);
+  if(!r || !isFinite(r.dCam)) return 0.0;
+  return clamp(+(abs(r.dCam)).toFixed(4), 0.0, 2.0);
 }
 
 /* 阿克曼转向解算（含回正工况诊断扫掠，消除 S.ackermann 缺失） */
@@ -438,17 +455,44 @@ function evalAckermannPct(){
   }
 }
 
+/* 强约束中央第 3 垂向/抗俯仰元件（仅适用于推/拉杆摇臂双叉臂；direct 架构强制禁用） */
+function heave3rdActive(axState){
+  return !!(axState && axState.arch !== "direct" && axState.heave3rd && axState.heave3rd.enabled);
+}
+function heave3rdWheelRateNm(axState){
+  if(!heave3rdActive(axState)) return 0;
+  const h=axState.heave3rd;
+  if((h.gapMm||0) > 0) return 0;
+  const mr=(typeof h.mr==="number" && isFinite(h.mr) && h.mr>0) ? h.mr : 0.85;
+  return Math.max(0, (h.kS||0)*1000) * mr * mr;
+}
+function heave3rdForceN(axState, trL_m, trR_m, dtrL_ms, dtrR_ms){
+  if(!heave3rdActive(axState)) return 0;
+  const h=axState.heave3rd;
+  const mr=(typeof h.mr==="number" && isFinite(h.mr) && h.mr>0) ? h.mr : 0.85;
+  const mr2=mr*mr;
+  const kh=Math.max(0, (h.kS||0)*1000)*mr2;
+  const zh=0.5*(trL_m+trR_m);
+  const dzh=0.5*(dtrL_ms+dtrR_ms);
+  const gap=Math.max(0, (h.gapMm||0)/1000);
+  const engaged=(gap<=0) || (zh>gap);
+  const defl=(gap<=0) ? zh : Math.max(0, zh-gap);
+  const cEff=((dzh>=0 ? (h.cB||0) : (h.cR||0))*1000)*mr2;
+  return 0.5*(kh*defl + (engaged ? cEff*dzh : 0));
+}
+
 /* 四模式模态交叉审计（严格镜像 engine/src/components/suspension_modes.py + suspension_audit.py） */
 function modalAuditJS(){
   const mrF=SIM.mrRefF||0.75, mrR=SIM.mrRefR||0.78;
   const kwf=(S.front.kS*1000)*mrF*mrF, kwr=(S.rear.kS*1000)*mrR*mrR;
   const arF=arbRate(0.55,S.front), arR=arbRate(0.55,S.rear);
   const af=arF.k*1000, ar=arR.k*1000;
+  const hf=heave3rdWheelRateNm(S.front)*0.25, hr=heave3rdWheelRateNm(S.rear)*0.25;
   const K=[
-    [kwf+af, -af,    0,      0],
-    [-af,    kwf+af, 0,      0],
-    [0,      0,      kwr+ar, -ar],
-    [0,      0,      -ar,    kwr+ar]
+    [kwf+af+hf, -af+hf,    0,         0],
+    [-af+hf,    kwf+af+hf, 0,         0],
+    [0,         0,         kwr+ar+hr, -ar+hr],
+    [0,         0,         -ar+hr,    kwr+ar+hr]
   ];
   const T=[
     [0.5,  0.5,  0.5,  0.5],
@@ -734,37 +778,42 @@ function solveQuasiStatic(gyOverride){
   const fzRefNow = (typeof TIRE_MF_QS.FzRef === 'number' && TIRE_MF_QS.FzRef > 0)
     ? TIRE_MF_QS.FzRef
     : Math.max(1, mT * 9.81 / 4);
-  const caMF = (fzW, kW, fzRef) => { if (fzW <= 0) return 0;
+  const pickAxMF = (axle, key) => {
+    const tAx = S && S[axle] && S[axle].tire && S[axle].tire.mf;
+    const calAx = (typeof SIM !== "undefined" && SIM) ? (axle === "front" ? SIM.tireCalibF : SIM.tireCalibR) : null;
+    const utAx = (typeof SIM !== "undefined" && SIM) ? (axle === "front" ? SIM.userTireF : SIM.userTireR) : null;
+    for (const src of [calAx, tAx, utAx]) {
+      if (src && typeof src[key] === "number" && isFinite(src[key])) return src[key];
+    }
+    return TIRE_MF_QS[key];
+  };
+  const caMF = (fzW, kW, fzRef, axle) => { if (fzW <= 0) return 0;
+    const fy0 = axle ? pickAxMF(axle, "Fy0") : TIRE_MF_QS.Fy0;
+    const fzNom = axle ? pickAxMF(axle, "FzNom") : TIRE_MF_QS.FzNom;
+    const ls = axle ? pickAxMF(axle, "LS") : TIRE_MF_QS.LS;
+    const by = axle ? pickAxMF(axle, "By") : TIRE_MF_QS.By;
+    const cy = axle ? pickAxMF(axle, "Cy") : TIRE_MF_QS.Cy;
     const ref = (typeof fzRef === 'number' && fzRef > 0) ? fzRef : fzRefNow;
-    const d = TIRE_MF_QS.Fy0 * (fzW / TIRE_MF_QS.FzNom) * Math.max(0.1, 1 - TIRE_MF_QS.LS * (fzW / ref - 1));
-    return (kW === undefined ? 1 : kW) * TIRE_MF_QS.By * TIRE_MF_QS.Cy * d; };
+    const d = fy0 * (fzW / fzNom) * Math.max(0.1, 1 - ls * (fzW / ref - 1));
+    return (kW === undefined ? 1 : kW) * by * cy * d; };
   let usGrad = 0, alphaFDeg = 0, alphaRDeg = 0;
   if (Math.abs(Gy) >= 0.02) {
     const fyF = mT * ay * (b / L), fyR = mT * ay * (a / L);
-    const caF = caMF(fzFL, kW_F) + caMF(fzFR, kW_F);
-    const caR = caMF(fzRL, kW_R) + caMF(fzRR, kW_R);
-    /* ── M11（2026-09-20）· P12 外倾→抓地耦合（镜像引擎 chassis.quasi_loads）──
-       真车上 ARB 的主平衡杠杆是"侧倾→轮跳差→外倾差→外倾推力差"，而旧模型 US 梯度
-       只含 Cα(Fz)，ARB 只能靠载荷敏感性间接影响平衡。建模：
-         dz = rollAngleRad · 半轮距（外轮压缩为正）
-         γ_w = state.cam0 + (cg°/25mm)/25 · dz_w           ← cg 取本轴扫掠在 0 行程的值
-         Fy_cam = Cg·(−radians(γ_w))·Fz_w                    ← 朝弯心为正
-         α_axle = (Fy_axle − ΣFy_cam) / ΣCα
-       符号自检：外轮压缩、增益为负 ⇒ γ 更负 ⇒ (−γ)>0 ⇒ 贡献正侧向力（帮忙）；
-       内轮反向。两侧之差 = "侧倾改变平衡"。只加推力项、不动 Cα（外倾对 Cα 是二阶量，
-       一起塞进来会让"这个数哪来的"不可审计）。 */
+    const caF = caMF(fzFL, kW_F, undefined, "front") + caMF(fzFR, kW_F, undefined, "front");
+    const caR = caMF(fzRL, kW_R, undefined, "rear") + caMF(fzRR, kW_R, undefined, "rear");
+    /* ── M11（2026-09-20）· P12 外倾→抓地耦合（镜像引擎 chassis.quasi_loads）── */
     const camGainF = sampleSweep(SIM.swF, 0, "cg"), camGainR = sampleSweep(SIM.swR, 0, "cg");
-    const Cg = TIRE_MF_QS.Cg || 0;
+    const cgF = pickAxMF("front", "Cg") || 0, cgR = pickAxMF("rear", "Cg") || 0;
     const dzF = rollAngleRad * (tf * 1000 / 2), dzR = rollAngleRad * (tr * 1000 / 2);  /* mm */
-    const camThrust = (cam0, gain, dz, fzOut, fzIn) => {
-      if(!Cg || !gain) return 0;
+    const camThrust = (cgCoef, cam0, gain, dz, fzOut, fzIn) => {
+      if(!cgCoef || !gain) return 0;
       const gOut = cam0 + (gain / 25) * dz * (Gy >= 0 ? 1 : -1);
       const gIn  = cam0 - (gain / 25) * dz * (Gy >= 0 ? 1 : -1);
       const fo = Gy >= 0 ? fzOut : fzIn, fi = Gy >= 0 ? fzIn : fzOut;
-      return Cg * (-gOut * D2R) * fo + Cg * (-gIn * D2R) * fi;
+      return cgCoef * (-gOut * D2R) * fo + cgCoef * (-gIn * D2R) * fi;
     };
-    const camF = camThrust(S.front.cam0 || 0, camGainF, dzF, fzFR, fzFL);
-    const camR = camThrust(S.rear.cam0 || 0, camGainR, dzR, fzRR, fzRL);
+    const camF = camThrust(cgF, S.front.cam0 || 0, camGainF, dzF, fzFR, fzFL);
+    const camR = camThrust(cgR, S.rear.cam0 || 0, camGainR, dzR, fzRR, fzRL);
     if (caF > 1e-6 && caR > 1e-6) {
       alphaFDeg = ((fyF - camF) / caF) * R2D;
       alphaRDeg = ((fyR - camR) / caR) * R2D;
