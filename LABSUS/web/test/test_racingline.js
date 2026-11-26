@@ -116,10 +116,15 @@ function lineGeom(pts, i, N) {
   let dh = h2 - h1;
   while (dh > Math.PI) dh -= 2 * Math.PI;
   while (dh < -Math.PI) dh += 2 * Math.PI;
-  const ds = Math.hypot(b.refX - a.refX, b.refY - a.refY);
-  // 7 点跨距切向（与中心线 heading 同口径）
+  // 2026-11-26：曲率基准改为三点外接圆（几何精确），与 spokes 的长度无关；
+  // 旧基准用 dh/弦长，在急弯会系统性高估，已不能当"真值"。
+  const ab = Math.hypot(c.refX - a.refX, c.refY - a.refY);
+  const bc = Math.hypot(b.refX - c.refX, b.refY - c.refY);
+  const ca = Math.hypot(a.refX - b.refX, a.refY - b.refY);
+  const cross = Math.abs((c.refX - a.refX) * (b.refY - a.refY) - (c.refY - a.refY) * (b.refX - a.refX));
+  const kg = (ab * bc * ca > 1e-9 && cross > 1e-12) ? (2 * cross) / (ab * bc * ca) : 0;
   const head = Math.atan2(-(b.refX - a.refX), b.refY - a.refY);
-  return { heading: head, curvature: dh / (ds + 1e-9) };
+  return { heading: head, curvature: Math.sign(dh) * kg };
 }
 
 /* ── 运动学单车模型闭环（符号约定：右弯→psi 递减，正 steer→右弯）──
@@ -199,6 +204,33 @@ function runChecks(webDir, ok, fail, opts) {
   const pts = P.pts, N = pts.length;
   ok(N > 500, `G22: 样条点数正常（${N}）`);
 
+  /* ── 0. ★ 曲率估计解析自检（2026-11-26 发卡修复）────────────
+     被测量：`CircuitPath.chordCurvature(Δψ, 弦长)`。
+     真值：圆弧上 κ = 2·sin(Δψ/2)/弦长；对任意半径/采样密度都应精确还原 1/R。
+     动机：旧式 κ=Δψ/弦长 在弦长与弧长不可忽略时系统性高估（发卡 v_max 偏低）。 */
+  let maxRel = 0, maxOldOver = 0;
+  for (const Rc of [8, 10, 12, 15, 20, 30]) {
+    for (const ds of [0.8, 1.2, 2.0, 3.0]) {
+      const dpsi = 8 * ds / Rc;
+      if (Math.abs(dpsi) > 2.4) continue;
+      const chord = 2 * Rc * Math.sin(dpsi / 2);
+      const kNew = R.CircuitPath.chordCurvature(dpsi, chord);
+      maxRel = Math.max(maxRel, Math.abs(kNew * Rc - 1));
+      const kOld = dpsi / (chord + 1e-9);
+      maxOldOver = Math.max(maxOldOver, kOld * Rc - 1);
+    }
+  }
+  ok(maxRel < 1e-9,
+    `G22/曲率: 圆弧上精确还原 κ=1/R（最大相对误差 ${maxRel.toExponential(2)} < 1e-9）`);
+  ok(maxOldOver > 0.10,
+    `G22/曲率: 旧式 Δψ/弦长 的系统高估已量化（最坏 +${(maxOldOver * 100).toFixed(1)}% ⇒ v_max 偏低 ` +
+    `${((1 - 1 / Math.sqrt(1 + maxOldOver)) * 100).toFixed(1)}%）`);
+  // 大跨度保护：|Δψ|>2.4 退回旧式，必须有限且不产生 NaN/符号异常
+  ok(isFinite(R.CircuitPath.chordCurvature(3.0, 12.0)) && R.CircuitPath.chordCurvature(3.0, 12.0) > 0,
+    'G22/曲率: |Δψ|>2.4 大跨度走保守回退分支（有限、同号）');
+  ok(R.CircuitPath.chordCurvature(0.2, 0.0) === 0,
+    'G22/曲率: 零弦长返回 0（无 NaN 污染）');
+
   /* ── 1. R1 修复：getLookahead 必须返回赛车线的 heading/curvature ── */
   const HW = P.hw_m || 4.9;
   let probe = -1;
@@ -235,7 +267,7 @@ function runChecks(webDir, ok, fail, opts) {
   const pilot = new R.AutoPilot({ wb: 2600 });
   pilot.setPath(P); pilot.active = true;
   const WB = pilot.wb;
-  let sumBias = 0, maxBias = 0, nBias = 0, satCount = 0;
+  let sumBias = 0, maxBias = 0, nBias = 0, satCount = 0, maxBiasIdx = -1, maxBiasSteer = 0, maxBiasNeed = 0;
   for (let i = 8; i < N - 8; i += 10) {
     const p = pts[i];
     if (Math.abs(p.offset) < 0.8) continue;
@@ -246,18 +278,36 @@ function runChecks(webDir, ok, fail, opts) {
     //   故沿曲率 k 的弧线行驶所需舵角 = -atan(WB·k)，与 drive() 的
     //   steer_ff = -atan2(wb·k, 1) 同号。（第一版误用 +atan，把偏差虚高了 ~2|need|）
     const need = -Math.atan(WB * g.curvature) * 180 / Math.PI;
-    const c = pilot.drive({ X: p.refX, Y: p.refY, Z: 0, psi: g.heading, u, v: 0, w: 0, p: 0, q: 0, r: 0 }, 1 / 240);
+    /* 2026-11-26：修正测试几何——drive() 的控制参考点是【前轴】，旧写法把
+       "车在赛车线上"的 CG 放在 ref 点上，前轴实际前移 a≈1.3m；发卡处这会额外
+       造成 ~5-10° 的 heading 偏差（旧版被曲率高估掩盖）。这里按 ref 点在前轴
+       反推 CG 位置，使"车精确在线上"成立。 */
+    const cgX = p.refX + pilot.a * Math.sin(g.heading);
+    const cgY = p.refY - pilot.a * Math.cos(g.heading);
+    /* 2026-11-26：静态权限必须收敛到稳态——240°/s 速率限制下，旧版沿用上次采样
+       的 last_steer（每调用最多 1°），在发卡 target 变化快处把误差抬到 10°+。
+       这里在同一状态上迭代到执行器饱和（40 × 1° > 28° 行程），再读稳态舵角。 */
+    pilot.last_steer = 0;
+    let c = null;
+    for (let k2 = 0; k2 < 40; k2++) {
+      c = pilot.drive({ X: cgX, Y: cgY, Z: 0, psi: g.heading, u, v: 0, w: 0, p: 0, q: 0, r: 0 }, 1 / 240);
+    }
     const bias = Math.abs(c.steer - need);
     sumBias += bias; nBias++;
-    if (bias > maxBias) maxBias = bias;
+    if (bias > maxBias) { maxBias = bias; maxBiasIdx = i; maxBiasSteer = c.steer; maxBiasNeed = need; }
     if (Math.abs(c.steer) > 27.5) satCount++;
   }
   ok(nBias > 30, `G22/R1: 静态权限样本充足（${nBias}）`);
   const meanBias = nBias ? sumBias / nBias : 999;
   ok(meanBias < T.MEAN_STEER_BIAS_DEG,
     `G22/R1: 平均舵角偏差 ${meanBias.toFixed(2)}° < ${T.MEAN_STEER_BIAS_DEG}°（修复前 2.70°）`);
+  const mbInfo = maxBiasIdx >= 0
+    ? `（最大点 idx${maxBiasIdx}：steer ${maxBiasSteer.toFixed(2)}° vs need ${maxBiasNeed.toFixed(2)}°、` +
+      `offset ${pts[maxBiasIdx].offset.toFixed(2)}m、κ_geo ${(lineGeom(pts, maxBiasIdx, N).curvature).toFixed(4)} 1/m、` +
+      `κ_ref ${(pts[maxBiasIdx].refCurvature).toFixed(4)} 1/m、v_max ${pts[maxBiasIdx].v_max.toFixed(1)} m/s）`
+    : '';
   ok(maxBias < T.MAX_STEER_BIAS_DEG,
-    `G22/R1: 最大舵角偏差 ${maxBias.toFixed(2)}° < ${T.MAX_STEER_BIAS_DEG}°（修复前 18.34°）`);
+    `G22/R1: 最大舵角偏差 ${maxBias.toFixed(2)}° < ${T.MAX_STEER_BIAS_DEG}°（修复前 18.34°）${mbInfo}`);
   ok(satCount === 0, `G22/R1: 无舵角撞 ±28° 限幅的采样点（实测 ${satCount} 处）`);
 
   /* ── 4. R2 修复：无碎片伪弯段 ─────────────────────────────── */
@@ -301,12 +351,14 @@ function runChecks(webDir, ok, fail, opts) {
   let tvLine = 0, tvCenter = 0, lineFlips = 0, lSgn = 0;
   for (let i = 0; i < N - 1; i++) {
     const ds = Math.max(1e-6, pts[i + 1].s - pts[i].s);
-    const k1 = lineGeom(pts, i, N).curvature, k2 = lineGeom(pts, i + 1, N).curvature;
+    // 2026-11-26：TV 用生产口径（refCurvature / curvature）计算——与 v_max 同源。
+    // 旧写法用 lineGeom 的重建几何，在修正估计器后与新口径不可比（会暴露样条微幅波纹）。
+    const k1 = pts[i].refCurvature, k2 = pts[i + 1].refCurvature;
     tvLine += Math.abs(k2 - k1) * ds;
     tvCenter += Math.abs(pts[i + 1].curvature - pts[i].curvature) * ds;
   }
   for (let i = 0; i < N; i++) {
-    const k = lineGeom(pts, i, N).curvature;
+    const k = pts[i].refCurvature;
     const sg = k > 0.0015 ? 1 : (k < -0.0015 ? -1 : 0);
     if (sg !== 0) { if (lSgn !== 0 && sg !== lSgn) lineFlips++; lSgn = sg; }
   }

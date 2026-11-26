@@ -44,7 +44,7 @@ M5 的前后轴静载对调就是三内核一致地错 —— 双端对拍与镜
 | 手段 | 位置 | 状态 |
 |---|---|---|
 | 特征化快照（PRO 基线数值） | `engine/tests/test_v3_api.py`、`test_v3_chassis.py` | ✅ 在位（**非**正确性证明，代码注释已写明） |
-| 前端结构/接线断言 | `web/test/test_dom.js`（393 项） | ✅ 在位 |
+| 前端结构/接线断言 | `web/test/test_dom.js`（397 项） | ✅ 在位 |
 | 舞台加载与帧循环 | `web/test/stage_boot_check.js`（83 项） | ✅ 在位 |
 | Web Audio 合成音效引擎回归 | `web/test/test_sound_engine.js`（48 项，已进 CI） | ✅ 在位 |
 | 八大车型平台与弹射起步回归 | `web/test/test_vehicle_classes.js`（74 项，已进 CI） | ✅ 在位 |
@@ -73,7 +73,7 @@ M5 的前后轴静载对调就是三内核一致地错 —— 双端对拍与镜
 | 6-DOF 衬套旋转单位/力矩柔度 + 后端多目标全局寻优 + 车型自适应 KPI & AI 闭环扩展 | `web/test/test_phase2_ai_eval_opt.js`（**36 项，已进 CI**）、`engine/tests/test_phase2_bushing_optimizer.py`（**5 项**） | ✅ 在位（2026-11-25 Phase 2） |
 | 15-DOF 制动配比/柔顺转向坐标/SVIC+FVIC 几何反力/4 通道 ABS/μ 统一与前后独立差速 | `web/test/test_phase3_physics_fidelity.js`（**28 项，已进 CI**） | ✅ 在位（2026-11-25 Phase 3） |
 | K3 双轴差速/遥测分布进 AI/耦合 `brk_f` 寻优/分轴胎配方/制动纵倾束角与侧向外倾柔度/分车型浏览器持久化与固化 | `web/test/test_phase4_telemetry_tire_comp.js`（**36 项，已进 CI**）、`engine/tests/test_phase4_opt_diff.py`（**3 项**） | ✅ 在位（2026-11-25 Phase 4） |
-| 真实赛车手纵横向控制（模式机 / 能力包络前馈 / 晚重刹 / 循迹刹车 / 前轴滑移守卫 / 观察增益） | `web/test/test_racing_driver.js`（**16 项，已进 CI**） | ✅ 在位（2026-11-26；GT3 直道 WOT 100%、T14 刹车点 4552.6 m / 364.2 km/h、越界 0；包络跟踪 1.01×） |
+| 真实赛车手纵横向控制（模式机 / 能力包络前馈 / 晚重刹 / 循迹刹车 / 前轴滑移守卫 / 观察增益） | `web/test/test_racing_driver.js`（**16 项，已进 CI**） | ✅ 在位（2026-11-26；GT3 直道 WOT 100%、T14 刹车点 4552.6 m / 364.2 km/h、越界 0；包络跟踪 1.00×，159.7 s 包络 / 160.4 s 实际） |
 | 车能力表语义与几何指纹（默认开 / `false` 回退 legacy / 硬点变化必重测） | `web/test/test_car_capability.js`（**19 项，已进 CI**） | ✅ 在位（2026-11-26 新增第 7 节与默认开断言） |
 
 ### L2 · 跨实现对拍 —— 三链路覆盖（TPHYS / K&C-Modal / K1↔K3 稳态）
@@ -153,4 +153,5 @@ M5 的前后轴静载对调就是三内核一致地错 —— 双端对拍与镜
 | 2026-11-25 | 六色涂装物理模式与魔鬼极限多人竞速赛场：新增 `02b-livery-modes.js` 使 6 色涂装映射至 6 套物理调教模式（均衡/狂暴攻弯/稳健耐力/高下压/长行程飞坡王/暗夜极速）；`05b`/`10b` 打通每车独立动力状态、分支 `_envelopeRoadZ` 透传与 360° 环道法向载荷；新增 `29-chaos-arena.js` 与 `29b-chaos-stage.js` 构建纯直道飞坡、`±11m` 左右分叉、`±10m 先分再升 +5.5m` 高低立交、垂直 `360°` 大回环、起点 `15s` 间隔单圈排位+公示+五红灯发车（可跳过随机）、头车禁氮/后车AI自主氮气及完赛自动弹窗+遥测对比图表；`test_chaos_and_livery.js` 37/37 PASS，`check_all.py`（50 项全门禁）全通 |
 | 2026-11-25 | 全场景 Web Audio 实时物理合成音效系统与 7 通道调音台：新增 `30-sound-engine.js` (`LABSUS_AUDIO`)，以粉红噪声基底+双级低通消音器+主输出抗刺耳 EQ 精确合成内燃机（I2/I4/V8 发火阶次、节气门进排气共振、高转断油、换挡冲击、收油回火放炮）、纯电/混动平滑电机啸叫与动能回收变调、高辨识度轮胎侧偏/滑移尖叫（默认 135%）、湿地水花与脱轨碎石路噪、飞坡落地重击/触底刮擦/路肩振动、碰撞/撞桶、DRS/氮气尾流、多普勒伴车声浪与五红灯/发车/冲线音；新增 7 通道实时混音与调试台（独立开关/0–200%增益/`[S]`独奏/波形试听与电平表）；全 5 大舞台与顶栏接入一键静音（`M`）及混音入口；`test_sound_engine.js` **48/48** 全通 |
 | 2026-11-25 | 八大差异化车型、动力工坊六套真构型涂装、多车 WebGL 修复与自定义阵容：`02-presets.js`/`16-powertrain.js` 新增 `formula_ev`/`lmp_hybrid`/`drift_v8`/`trophy_truck`（10 套动力预设）与 `02c-vehicle-classes.js` 5 种真物理起步弹射接入 `10b`（修复 `_stepPowertrainFrame` 在切换隔离 `S._ptSpec` 前误读手动箱红线的换挡滞留）及全舞台；`02b-livery-modes.js` 6 色涂装真实映射至动力工坊 6 套构型（`THS 功率分流`/`GT3 V8 RWD 6MT`/`P3 混动前驱`/`EV 双电机 AWD-TV`/`串联增程后驱`/`FSAE I4 RWD 5MT`）并严格体现燃油轻量化 vs 混动 vs 纯电高强高重物理差异；`05b`/`05d`/`02b` 新增 `ST.carBank` 多车缓存与完备 `.show` 掩码修复切车/混战隐身；`11-stages.js`/`29b` 新增「六车异构大乱斗 (`mixed`)」、「🎛️ 自定义参赛阵容 (`custom` + 六大动力工坊 GT3 混战模板)」及追尾视角鼠标拖拽 360° 旋转/滚轮缩放/双击复位；`test_vehicle_classes.js`、`test_chaos_and_livery.js` 与 `check_all.py` 全通 |
-| 2026-11-26 | 真实赛车手驾驶模型（`UniversalAutoPilot` 326→586 行）：三模式机 / 能力包络前馈 / 扫描式制动规划 / G-G 摩擦圆 / β 反打 / 前轴滑移守卫 / TCS / 非 ABS 调制 / 观测增益与逐弯学习；能力缓存指纹纳入硬点几何、上赛剖面按配置变化自动重建；高速视距按真实制动距离放宽（中低速逐位不变）。新增 `test_racing_driver.js`（16），`test_car_capability.js` 扩至 19；门禁 **53/53（44 套 node）**，pytest **373 passed / 1 skipped**，test_dom **393**、stage_boot **83** |
+| 2026-11-26 | 真实赛车手驾驶模型（`UniversalAutoPilot` 326→586 行）：三模式机 / 能力包络前馈 / 扫描式制动规划 / G-G 摩擦圆 / β 反打 / 前轴滑移守卫 / TCS / 非 ABS 调制 / 观测增益与逐弯学习；能力缓存指纹纳入硬点几何、上赛剖面按配置变化自动重建；高速视距按真实制动距离放宽（中低速逐位不变）。新增 `test_racing_driver.js`（16），`test_car_capability.js` 扩至 19；门禁 **53/53（44 套 node）**，pytest **373 passed / 1 skipped**，test_dom **397**、stage_boot **83** |
+| 2026-11-26（发卡曲率） | 赛车线曲率估计修正：`10a-track-paths.js` 新增 `CircuitPath.chordCurvature = 2·sin(Δψ/2)/弦长`（圆上精确；旧 `Δψ/弦长` 在急弯系统性高估，解析自检最坏 +28.7% ⇒ v_max 偏低 11.9%），`|Δψ| > 2.4` 保守回退；中心线 ±4 / 赛车线 ±7 双处采用，`refCurvature` 急弯（|k|>0.02）改用 ±3 局部窗。`test_racingline.js` 新增 4 项解析自检（30→34），静态舵角权限改为前轴反推 CG + 40 帧收敛（平均 2.70→0.43°、最大 18.34→2.55°）；`test_dom` 393→397。回归：`test_lap_15dof` 23/23（159.7/160.4 s = 1.00×）、`test_fsae_arena` 74/74、`test_racing_driver` 16/16、`test_chaos_and_livery` 37/37、`test_car_capability` 19/19、`test_circuit_ui` 100%、`physics_audit --ci` 60/60 |

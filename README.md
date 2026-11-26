@@ -1,4 +1,4 @@
-﻿<div align="center">
+<div align="center">
 
 # LABSUS
 
@@ -100,7 +100,7 @@ python tools/gates/check_all.py --quick   # 5 项秒级检查（ruff / 角色审
 # 独立验证入口
 pytest engine/tests -q                 # 373 passed / 1 skipped（skip = OptimumK 未录入，显式）
 ruff check engine                      # All checks passed
-node web/test/test_dom.js              # 393 断言：薄壳结构 / 双端同构 / 回归守卫
+node web/test/test_dom.js              # 397 断言：薄壳结构 / 双端同构 / 回归守卫
 node web/test/stage_boot_check.js      # 83 断言：模块序 / TDZ / 三舞台 20 帧
 node web/test/tphys_parity.cjs         # JS TPHYS ↔ Python transient 对拍（实测 worst 0.35%）
 node web/test/kc_parity.cjs            # 4 预设双轴 K&C / ARB / 第3元件 / Modal 对拍（< 1e-4）

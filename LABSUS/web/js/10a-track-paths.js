@@ -647,6 +647,18 @@ class StraightPath extends TrackPath {
 
 // -------------------- CIRCUIT TRACK SPLINE & PROFILING --------------------
 class CircuitPath extends TrackPath {
+  /* 2026-11-26（发卡曲率修复）：圆上曲率的精确式。
+     旧实现一律用 κ = Δψ / 弦长；弦长 < 弧长 ⇒ 在"弦/弧不可忽略"的急弯处**系统性高估**
+     （R=10m、8 段×2m 弦长时 +11.6%；赛车线 ±7 跨距 28m 时 +16~40%），
+     v_max = √(a_lat/κ) 因此被压得过低（发卡弯过度保守、白丢圈速）。
+     精确关系：弧长 = R·Δψ，弦长 = 2R·sin(Δψ/2) ⇒ κ = 2·sin(Δψ/2)/弦长。
+     跨度大到 |Δψ| > 2.4 rad 时半角正弦失真/可能跨过半圆导致符号翻转，退回旧式（保守高估）。 */
+  static chordCurvature(dpsi, chord) {
+    if (!(chord > 0.05) || !isFinite(dpsi)) return 0;
+    if (Math.abs(dpsi) > 2.4) return dpsi / (chord + 1e-6);
+    return 2.0 * Math.sin(0.5 * dpsi) / chord;
+  }
+
   constructor(waypoints, mu = 1.35, aggressiveness = 1.0) {
     super();
     this.mu = mu;
@@ -719,7 +731,8 @@ class CircuitPath extends TrackPath {
       while(dpsi > Math.PI) dpsi -= 2 * Math.PI;
       while(dpsi < -Math.PI) dpsi += 2 * Math.PI;
       
-      curr.curvature = dpsi / (ds + 1e-6);
+      // 2026-11-26：弦长修正（见 CircuitPath.chordCurvature 注释），消除急弯系统高估。
+      curr.curvature = CircuitPath.chordCurvature(dpsi, ds);
     }
     
     // 3b. Variational Minimum-Curvature Racing Line (Multi-scale Elastic Band inside FIA Kerb Bounds)
@@ -937,7 +950,19 @@ class CircuitPath extends TrackPath {
       let dpsi = nx7.refHeading - pv.refHeading;
       while (dpsi > Math.PI) dpsi -= 2 * Math.PI;
       while (dpsi < -Math.PI) dpsi += 2 * Math.PI;
-      this.pts[i7].refCurvature = dpsi / (ds + 1e-6);
+      /* 2026-11-26：弦长修正（同上）。±7 跨距 ≈ 28m，发卡处旧式高估 16~40% ⇒
+         refCurvature 偏高 ⇒ v_max 偏低。但修正后仍保留 28m 跨度会把短发卡"平均"掉
+         （控制器 FF 用的局部曲率偏小 → 发卡静态舵角不足），所以急弯改用 ±3 局部窗；
+         平缓段仍用 ±7 抑制样条噪声。跨距过大（|Δψ|>2.2 rad，短半径跨过半圆）强制短窗。 */
+      let kk = CircuitPath.chordCurvature(dpsi, ds);
+      const pv3 = this.pts[(i7 - 3 + P) % P], nx3 = this.pts[(i7 + 3) % P];
+      const ds3 = Math.hypot(nx3.refX - pv3.refX, nx3.refY - pv3.refY);
+      let d3 = nx3.refHeading - pv3.refHeading;
+      while (d3 > Math.PI) d3 -= 2 * Math.PI;
+      while (d3 < -Math.PI) d3 += 2 * Math.PI;
+      const k3 = CircuitPath.chordCurvature(d3, ds3);
+      if (Math.abs(k3) > 0.020 || Math.abs(dpsi) > 2.2) kk = k3;
+      this.pts[i7].refCurvature = kk;
       this.pts[i7].refNx = Math.cos(this.pts[i7].refHeading);
       this.pts[i7].refNy = Math.sin(this.pts[i7].refHeading);
     }

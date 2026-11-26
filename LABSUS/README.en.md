@@ -1,4 +1,4 @@
-﻿<div align="center">
+<div align="center">
 
 # LABSUS
 
@@ -100,7 +100,7 @@ python tools/gates/check_all.py --quick   # 5 sub-second checks (ruff / module-r
 # Individual entry points
 pytest engine/tests -q                 # 373 passed / 1 skipped (skip = OptimumK rows not entered, explicit)
 ruff check engine                      # All checks passed
-node web/test/test_dom.js              # 393 assertions: shell structure / V4 parity / regressions
+node web/test/test_dom.js              # 397 assertions: shell structure / V4 parity / regressions
 node web/test/stage_boot_check.js      # 83 assertions: module order / TDZ / 3 stages x 20 frames
 node web/test/tphys_parity.cjs         # JS TPHYS <-> Python transient parity (measured worst 0.35%)
 node web/test/kc_parity.cjs            # 4-preset dual-axle K&C / ARB / 3rd-element / Modal parity (< 1e-4)
