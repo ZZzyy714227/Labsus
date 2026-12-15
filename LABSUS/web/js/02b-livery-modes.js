@@ -514,3 +514,4 @@ const LIVERY_MODES = {
 
 window.LIVERY_MODES = LIVERY_MODES;
 window.LIVERY_PROFILES = LIVERY_PROFILES;
+if (typeof globalThis !== "undefined" && this !== globalThis) Object.assign(globalThis, { /* @esm-globals */ LIVERY_ORDER, LIVERY_PROFILES, _cloneObj, _applyProfileToStateObj, _archMassScale, _buildLiveryPowertrainSpec, LIVERY_MODES });

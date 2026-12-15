@@ -266,6 +266,12 @@ const VEHICLE_CLASSES = {
   }
 };
 
+if (typeof globalThis !== "undefined") {
+  globalThis.LAUNCH_MODES = LAUNCH_MODES;
+  globalThis.VEHICLE_CLASS_META = VEHICLE_CLASS_META;
+  globalThis.CHAOS_MIXED_ROSTER = CHAOS_MIXED_ROSTER;
+  globalThis.VEHICLE_CLASSES = VEHICLE_CLASSES;
+}
 if (typeof window !== "undefined") {
   window.LAUNCH_MODES = LAUNCH_MODES;
   window.VEHICLE_CLASS_META = VEHICLE_CLASS_META;
@@ -275,3 +281,4 @@ if (typeof window !== "undefined") {
 if (typeof module !== "undefined" && module.exports) {
   module.exports = { LAUNCH_MODES, VEHICLE_CLASS_META, CHAOS_MIXED_ROSTER, VEHICLE_CLASSES };
 }
+if (typeof globalThis !== "undefined" && this !== globalThis) Object.assign(globalThis, { /* @esm-globals */ LAUNCH_MODES, VEHICLE_CLASS_META, CHAOS_MIXED_ROSTER, VEHICLE_CLASSES });

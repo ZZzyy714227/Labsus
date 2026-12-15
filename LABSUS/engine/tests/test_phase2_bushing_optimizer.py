@@ -193,3 +193,17 @@ def test_phase2_optimizer_coupled_chassis_and_direct_guard() -> None:
         },
     )
     assert r_bad.status_code == 422
+
+
+def test_schema_registry_single_source_parity() -> None:
+    """Phase B: Python 后端优化器与前端 PARAM_SCHEMA 共享同一 JSON 注册表边界。"""
+    from src.api.schema_registry import get_ai_bounds, get_backend_chassis_vars
+
+    vars_meta = get_backend_chassis_vars()
+    assert vars_meta["k_s_front"] == ("front", "spring_rate", 15.0, 260.0)
+    assert vars_meta["k_s_rear"] == ("rear", "spring_rate", 12.0, 260.0)
+    assert vars_meta["arb_d_front"] == ("front", "arb_d", 0.0, 45.0)
+    assert vars_meta["brk_f"] == ("vehicle", "brk_f", 0.45, 0.85)
+    ai_bounds = get_ai_bounds()
+    assert ai_bounds["springs.front.kSNmm"] == [15.0, 260.0]
+    assert ai_bounds["mass.mTotalKg"] == [150.0, 2400.0]

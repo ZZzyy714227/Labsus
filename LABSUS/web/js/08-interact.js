@@ -229,7 +229,7 @@ window.addEventListener("mousemove",e=>{
     if(v.type==="o"){v.cx=d.cx-(e.clientX-d.x0)/v.s;v.cy=d.cy+(e.clientY-d.y0)/v.s;}
   }
 });
-window.addEventListener("mouseup",()=>{if(UI.drag&&UI.drag.mode==="hp"){rebuild();hpSave();}UI.drag=null;});
+window.addEventListener("mouseup",()=>{if(UI.drag&&UI.drag.mode==="hp"){const ptId=UI.drag.id;const ax=UI.drag.axis;rebuild();hpSave();if(typeof CONFIG_STORE!=="undefined"&&CONFIG_STORE&&!CONFIG_STORE.isSuspended()){CONFIG_STORE.record("拖拽硬点 "+(ax==="front"?"前":"后")+"."+ptId,null,{source:"hardpoint"});}}UI.drag=null;});
 
 /* ================================ 14. 主仿真循环 ================================ */
 function updateSweeps(){
@@ -285,3 +285,4 @@ function loop(ts){
    pure-pursuit + PI. NOTE: rc/kw LUTs come from SIM.swF/swR sweeps (same
    geometry source the engine path sends as kw_curve).
    ================================================================ */
+if (typeof globalThis !== "undefined" && this !== globalThis) Object.assign(globalThis, { /* @esm-globals */ HP_SAVE_KEY, hpValidate, hpSnapshot, hpSave, hpLoad, hpReset, hpExport, hpImport, buildPersistencePanel, buildSystemShowPanel, hookView, pickNode, updateSweeps, _last, loop, _fps, _fc, _ft, _stageAutoDone });

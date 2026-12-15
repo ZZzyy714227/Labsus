@@ -22,20 +22,13 @@ from scipy.optimize import minimize
 
 from src.api import chassis as chassis_api
 from src.api import v3models, v3service
+from src.api.schema_registry import get_backend_chassis_vars
 from src.solver.mechanism.solver import solve_pose
 
 _COORD_IDX = {"X": 0, "Y": 1, "Z": 2}
 
-# 底盘级变量名 -> (作用域, 字段, 默认下界, 默认上界)
-_CHASSIS_VAR_META: dict[str, tuple[str, str, float, float]] = {
-    "k_s_front": ("front", "spring_rate", 15.0, 260.0),
-    "k_s_rear": ("rear", "spring_rate", 15.0, 260.0),
-    "arb_d_front": ("front", "arb_d", 0.0, 45.0),
-    "arb_d_rear": ("rear", "arb_d", 0.0, 45.0),
-    "third_k_front": ("front", "third_k", 0.0, 350.0),
-    "third_k_rear": ("rear", "third_k", 0.0, 350.0),
-    "brk_f": ("vehicle", "brk_f", 0.45, 0.85),
-}
+# 单一真源：从 web/js/01b-param-schema.js (@schema-json) 读取底盘级变量 -> (作用域, 字段, 下界, 上界)
+_CHASSIS_VAR_META: dict[str, tuple[str, str, float, float]] = get_backend_chassis_vars()
 
 
 @dataclass(frozen=True)

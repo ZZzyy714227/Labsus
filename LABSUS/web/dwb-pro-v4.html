@@ -66,6 +66,8 @@
     <div class="v4-pill ro" title="Baseline 快照状态"><span id="tbBase">未锁定</span></div>
     <div class="v4-pill ro" title="求解内核"><span id="tbSolver">闭式几何 + 静力平衡</span></div>
 
+    <button id="undoBtn" class="v4-mini" disabled title="撤销上一步配置变更 (Ctrl+Z)">↶ 撤销</button>
+    <button id="redoBtn" class="v4-mini" disabled title="重做已撤销的配置变更 (Ctrl+Y)">↷ 重做</button>
     <button id="evalModalBtn" class="v4-mini" title="查看全维度悬架工程评价与AI调校建议">📊 评价报告</button>
     <button id="fullReportBtn" class="v4-mini" style="background:linear-gradient(135deg,rgba(37,99,235,0.28),rgba(124,58,237,0.28));border-color:rgba(96,165,250,0.65);color:#93c5fd;font-weight:700;" title="一键串联全部 K&C、台架、能力包络与 FSAE 动态赛分析，生成 AI 终极报告">🚀 一键全量分析</button>
     <button id="pureSuspTg" class="v4-mini" title="切换纯悬架透视 (隐藏车架与外围附件)">透视</button>
@@ -1255,17 +1257,14 @@
           <span>😈</span> 魔鬼极限多人竞速赛场 · DEVIL'S GAUNTLET ARENA
         </span>
         <span id="chaosHudRank" class="fsae-pill" style="border-color:#f43f5e;color:#fda4af;background:rgba(244,63,94,0.16);">⏱ 排位赛</span>
-        <div class="fsae-seg-group">
-          <button class="fsae-trk-btn chaos-trk-btn on" data-ctrk="devils_gauntlet" title="开局重刹弯战 + 21m左右分叉 + +4.8m高低立交 + 垂直360°大回环 + 直道大飞坡 (~2.15km)">😈 魔鬼分叉大回环 (2.15km)</button>
-          <button class="fsae-trk-btn chaos-trk-btn" data-ctrk="sky_jumper_gp" title="东区高低立交 + 南区直道大飞坡 + 20m左右分叉 + 垂直360°天空回环 (~1.88km)">🛫 立体螺旋极速环 (1.88km)</button>
-        </div>
+        <span class="chaos-badge" style="padding:4px 10px;border-radius:6px;background:rgba(249,115,22,0.16);border:1px solid rgba(251,146,60,0.45);color:#fed7aa;font-size:12px;font-weight:700;" title="2.00 km 魔鬼极限环道：FSC 6桩连续绕桩 + Split-μ 半湿滑弯陷阱 + 横向往复机械闸门 + 弯道移动干扰车 + 渐缩半径发卡弯 + 3个直道飞坡 + 垂直360°大回环">😈 魔鬼极限单赛道 · FSC绕桩+移动障碍 (2.00km)</span>
       </div>
       <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-        <select id="chaosVehSelect" class="fsae-select" title="底层车型平台（支持单车型6色调教 / 六车异构混战 / 自定义参赛阵容）">
+        <select id="chaosVehSelect" class="fsae-select" title="底层车型平台（默认专注 FSC 推杆方程式六色调教；支持六车异构混战 / 自定义阵容）">
+          <option value="formula" selected>🏎️ Formula SAE (推杆方程式)</option>
+          <option value="formula_ev">⚡ Formula-E EV (双电机矢量)</option>
           <option value="mixed">🎭 六车异构大乱斗 (6车不同平台)</option>
           <option value="custom">🎛️ 自定义参赛阵容 (选车/混战)</option>
-          <option value="formula">🏎️ Formula SAE (推杆方程式)</option>
-          <option value="formula_ev">⚡ Formula-E EV (双电机矢量)</option>
           <option value="lmp_hybrid">🚀 LMP1-H (混动地效原型)</option>
           <option value="gt3">🏁 FIA GT3 (赛道V8)</option>
           <option value="gt3_sport">🚗 GT3 街道混动</option>
@@ -1322,7 +1321,7 @@
     <div class="fsae-viewport-wrap">
       <canvas id="chaosCanvas" tabindex="0"></canvas>
       <div class="fsae-bottom-hint">
-        🎮 规则：先跑<b>1圈排位赛</b>定发车序 → <b>五盏红灯熄灭</b>动态发车（可随时点跳过排位随机发车） · <b>P1头车禁用氮气</b>，后车AI自主冲刺 · <b>W/S/A/D</b> 接管 · <b>V</b> 宽屏
+        🎮 规则：<b>1圈排位赛</b>定发车序 → <b>五盏红灯熄灭</b>发车 · 含 <b>FSC 6桩绕桩(+2s/桩)</b>、<b>动态闸门/干扰车</b>与 <b>Split-μ 弯道</b> · <b>P1头车禁氮</b> · <b>W/S/A/D</b> 接管 · <b>V</b> 宽屏
       </div>
     </div>
     <aside class="fsae-sidebar">
@@ -1380,7 +1379,7 @@
         <canvas id="chaosChartSpeed" width="560" height="230" class="chaos-chart-canvas"></canvas>
       </div>
       <div class="chaos-res-card">
-        <div class="fsae-card-hd">⛰️ 3D高程与路线分叉 / 飞坡 / 360°环道轨迹 (m vs 进度 %)</div>
+        <div class="fsae-card-hd">⛰️ 3D高程 / FSC绕桩 / 移动障碍 / Split-μ / 飞坡与360°环道遥测 (m vs 进度 %)</div>
         <canvas id="chaosChartElev" width="560" height="230" class="chaos-chart-canvas"></canvas>
       </div>
       <div class="chaos-res-card">
@@ -1417,57 +1416,62 @@
 </div>
 
 <script src="vendor/three.min.js"></script>
-<script src="js/01-core.js"></script>
-<script src="js/02-presets.js"></script>
-<script src="js/02b-livery-modes.js"></script>
-<script src="js/02c-vehicle-classes.js"></script>
-<script src="js/03-mechanism.js"></script>
-<script src="js/04-dynamics.js"></script>
-<script src="js/05-scene3d.js"></script>
-<script src="js/05a-viewport2d.js"></script>
-<script src="js/05b-car3d-webgl.js"></script>
-<script src="js/05c-car3d-geom.js"></script>
-<script src="js/05d-car3d-vehicles.js"></script>
-<script src="js/06-ui-panels.js"></script>
-<script src="js/06b-engine-client.js"></script>
-<script src="js/06c-analysis-panels.js"></script>
-<script src="js/14-tire-lab.js"></script>
-<script src="js/07-plots.js"></script>
-<script src="js/08-interact.js"></script>
-<script src="js/09-track.js"></script>
-<script src="js/09b-track-stage.js"></script>
-<script src="js/10-eval.js"></script>
-<script src="js/10a-track-paths.js"></script>
-<script src="js/10b-vehicle-core.js"></script>
-<script src="js/11-stages.js"></script>
-<script src="js/11b-slope-render.js"></script>
-<script src="js/11b-stage-slope.js"></script>
-<script src="js/11c-stage-skidpad.js"></script>
-<script src="js/11d-circuit-scenery.js"></script>
-<script src="js/11e-circuit-render.js"></script>
-<script src="js/11f-stage-circuit.js"></script>
-<script src="js/11g-stage-telemetry.js"></script>
-<script src="js/11h-stage-bootstrap.js"></script>
-<script src="js/12-v4-arrange.js"></script>
-<script src="js/16-powertrain.js"></script>
-<script src="js/16b-powertrain-ui.js"></script>
-<script src="js/16c-perf-tiers.js"></script>
-  <script src="js/17-damper4q.js"></script>
-<script src="js/18-ride-bench.js"></script>
-<script src="js/19-compare.js"></script>
-<script src="js/20-lat-bench.js"></script>
-  <script src="js/21-car-capability.js"></script>
-<script src="js/22-optimizer.js"></script>
-<script src="js/23-long-bench.js"></script>
-<script src="js/24-fsae-arena.js"></script>
-<script src="js/24b-fsae-stage.js"></script>
-<script src="js/26-report-charts.js"></script>
-<script src="js/25-full-report.js"></script>
-<script src="js/25b-report-modal.js"></script>
-<script src="js/27-report-package.js"></script>
-<script src="js/28-ai-loop.js"></script>
-<script src="js/29-chaos-arena.js"></script>
-<script src="js/29b-chaos-stage.js"></script>
-<script src="js/30-sound-engine.js"></script>
+<script type="module" src="js/01-core.js"></script>
+<script type="module" src="js/01b-param-schema.js"></script>
+<script type="module" src="js/02-presets.js"></script>
+<script type="module" src="js/02b-livery-modes.js"></script>
+<script type="module" src="js/02c-vehicle-classes.js"></script>
+<script type="module" src="js/03-mechanism.js"></script>
+<script type="module" src="js/04-dynamics.js"></script>
+<script type="module" src="js/05-scene3d.js"></script>
+<script type="module" src="js/05a-viewport2d.js"></script>
+<script type="module" src="js/05b-car3d-webgl.js"></script>
+<script type="module" src="js/05c-car3d-geom.js"></script>
+<script type="module" src="js/05d-car3d-vehicles.js"></script>
+<script type="module" src="js/06-ui-panels.js"></script>
+<script type="module" src="js/06b-engine-client.js"></script>
+<script type="module" src="js/06c-analysis-panels.js"></script>
+<script type="module" src="js/14-tire-lab.js"></script>
+<script type="module" src="js/07-plots.js"></script>
+<script type="module" src="js/08-interact.js"></script>
+<script type="module" src="js/09-track.js"></script>
+<script type="module" src="js/09b-track-stage.js"></script>
+<script type="module" src="js/10-eval.js"></script>
+<script type="module" src="js/10a-track-paths.js"></script>
+<script type="module" src="js/10b-vehicle-core.js"></script>
+<script type="module" src="js/11-stages.js"></script>
+<script type="module" src="js/11b-slope-render.js"></script>
+<script type="module" src="js/11b-stage-slope.js"></script>
+<script type="module" src="js/11c-stage-skidpad.js"></script>
+<script type="module" src="js/11d-circuit-scenery.js"></script>
+<script type="module" src="js/11e-circuit-render.js"></script>
+<script type="module" src="js/11f-stage-circuit.js"></script>
+<script type="module" src="js/11g-stage-telemetry.js"></script>
+<script type="module" src="js/11h-stage-bootstrap.js"></script>
+<script type="module" src="js/12-v4-arrange.js"></script>
+<script type="module" src="js/16-powertrain.js"></script>
+<script type="module" src="js/16b-powertrain-ui.js"></script>
+<script type="module" src="js/16c-perf-tiers.js"></script>
+<script type="module" src="js/17-damper4q.js"></script>
+<script type="module" src="js/18-ride-bench.js"></script>
+<script type="module" src="js/19-compare.js"></script>
+<script type="module" src="js/20-lat-bench.js"></script>
+<script type="module" src="js/21-car-capability.js"></script>
+<script type="module" src="js/22-optimizer.js"></script>
+<script type="module" src="js/23-long-bench.js"></script>
+<script type="module" src="js/24-fsae-arena.js"></script>
+<script type="module" src="js/24b-fsae-stage.js"></script>
+<script type="module" src="js/26-report-charts.js"></script>
+<script type="module" src="js/25-full-report.js"></script>
+<script type="module" src="js/25b-report-modal.js"></script>
+<script type="module" src="js/27-report-package.js"></script>
+<script type="module" src="js/28-ai-loop.js"></script>
+<script type="module" src="js/29-chaos-arena.js"></script>
+<script type="module" src="js/29b-chaos-stage.js"></script>
+<script type="module" src="js/30-sound-engine.js"></script>
+<script type="module" src="core/worker-pool.js"></script>
+<script type="module" src="core/config-store.js"></script>
+<script type="module" src="core/convention.js"></script>
+<script type="module" src="core/module-graph.js"></script>
 </body>
 </html>

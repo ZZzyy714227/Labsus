@@ -37,15 +37,15 @@ M5 的前后轴静载对调就是三内核一致地错 —— 双端对拍与镜
 
 ---
 
-## 二、当前状态（2026-11-26 实测；当前门禁 53 项 / 44 套 node）
+## 二、当前状态（2026-11-26 实测；当前门禁 54 项 / 45 套 node）
 
 ### L0 · 回归锚 —— 覆盖广
 
 | 手段 | 位置 | 状态 |
 |---|---|---|
 | 特征化快照（PRO 基线数值） | `engine/tests/test_v3_api.py`、`test_v3_chassis.py` | ✅ 在位（**非**正确性证明，代码注释已写明） |
-| 前端结构/接线断言 | `web/test/test_dom.js`（397 项） | ✅ 在位 |
-| 舞台加载与帧循环 | `web/test/stage_boot_check.js`（83 项） | ✅ 在位 |
+| 前端结构/接线断言 | `web/test/test_dom.js`（399 项） | ✅ 在位 |
+| 舞台加载与帧循环 | `web/test/stage_boot_check.js`（84 项） | ✅ 在位 |
 | Web Audio 合成音效引擎回归 | `web/test/test_sound_engine.js`（48 项，已进 CI） | ✅ 在位 |
 | 八大车型平台与弹射起步回归 | `web/test/test_vehicle_classes.js`（74 项，已进 CI） | ✅ 在位 |
 
@@ -154,5 +154,6 @@ M5 的前后轴静载对调就是三内核一致地错 —— 双端对拍与镜
 | 2026-11-25 | 全场景 Web Audio 实时物理合成音效系统与 7 通道调音台：新增 `30-sound-engine.js` (`LABSUS_AUDIO`)，以粉红噪声基底+双级低通消音器+主输出抗刺耳 EQ 精确合成内燃机（I2/I4/V8 发火阶次、节气门进排气共振、高转断油、换挡冲击、收油回火放炮）、纯电/混动平滑电机啸叫与动能回收变调、高辨识度轮胎侧偏/滑移尖叫（默认 135%）、湿地水花与脱轨碎石路噪、飞坡落地重击/触底刮擦/路肩振动、碰撞/撞桶、DRS/氮气尾流、多普勒伴车声浪与五红灯/发车/冲线音；新增 7 通道实时混音与调试台（独立开关/0–200%增益/`[S]`独奏/波形试听与电平表）；全 5 大舞台与顶栏接入一键静音（`M`）及混音入口；`test_sound_engine.js` **48/48** 全通 |
 | 2026-11-25 | 八大差异化车型、动力工坊六套真构型涂装、多车 WebGL 修复与自定义阵容：`02-presets.js`/`16-powertrain.js` 新增 `formula_ev`/`lmp_hybrid`/`drift_v8`/`trophy_truck`（10 套动力预设）与 `02c-vehicle-classes.js` 5 种真物理起步弹射接入 `10b`（修复 `_stepPowertrainFrame` 在切换隔离 `S._ptSpec` 前误读手动箱红线的换挡滞留）及全舞台；`02b-livery-modes.js` 6 色涂装真实映射至动力工坊 6 套构型（`THS 功率分流`/`GT3 V8 RWD 6MT`/`P3 混动前驱`/`EV 双电机 AWD-TV`/`串联增程后驱`/`FSAE I4 RWD 5MT`）并严格体现燃油轻量化 vs 混动 vs 纯电高强高重物理差异；`05b`/`05d`/`02b` 新增 `ST.carBank` 多车缓存与完备 `.show` 掩码修复切车/混战隐身；`11-stages.js`/`29b` 新增「六车异构大乱斗 (`mixed`)」、「🎛️ 自定义参赛阵容 (`custom` + 六大动力工坊 GT3 混战模板)」及追尾视角鼠标拖拽 360° 旋转/滚轮缩放/双击复位；`test_vehicle_classes.js`、`test_chaos_and_livery.js` 与 `check_all.py` 全通 |
 | 2026-11-26 | 真实赛车手驾驶模型（`UniversalAutoPilot` 326→586 行）：三模式机 / 能力包络前馈 / 扫描式制动规划 / G-G 摩擦圆 / β 反打 / 前轴滑移守卫 / TCS / 非 ABS 调制 / 观测增益与逐弯学习；能力缓存指纹纳入硬点几何、上赛剖面按配置变化自动重建；高速视距按真实制动距离放宽（中低速逐位不变）。新增 `test_racing_driver.js`（16），`test_car_capability.js` 扩至 19；门禁 **53/53（44 套 node）**，pytest **373 passed / 1 skipped**，test_dom **397**、stage_boot **83** |
+| 2026-11-26 | **Phase A1 计算底座升级**：核心物理去全局化与原生 ESM + Web Workers 多核并行。新增不可变序列化 `VehicleSnapshot`（`compileVehicleSnapshot`）与实例化 `POWERTRAIN.create()`，清除 `10b` / `21` / `23` 等跨车全局状态/参考载荷/`S.pitchInertia` 泄漏；建立 `web/core/` 原生 ESM 计算内核与双环境 Worker Pool（浏览器 Module Worker + Node `worker_threads` 同源复跑），Chaos 6 车能力标定与 `FULL_REPORT` 四大台架多核并行。前端正式要求本地 HTTP 打开（附 `file://` 顶栏拦截提示）。新增 `test_snapshot_workers.js`，门禁升至 **54/54（45 套 node）** |
 | 2026-11-26（发卡曲率） | 赛车线曲率估计修正：`10a-track-paths.js` 新增 `CircuitPath.chordCurvature = 2·sin(Δψ/2)/弦长`（圆上精确；旧 `Δψ/弦长` 在急弯系统性高估，解析自检最坏 +28.7% ⇒ v_max 偏低 11.9%），`|Δψ| > 2.4` 保守回退；中心线 ±4 / 赛车线 ±7 双处采用，`refCurvature` 急弯（|k|>0.02）改用 ±3 局部窗。`test_racingline.js` 新增 4 项解析自检（30→34），静态舵角权限改为前轴反推 CG + 40 帧收敛（平均 2.70→0.43°、最大 18.34→2.55°）；`test_dom` 393→397。回归：`test_lap_15dof` 23/23（159.7/160.4 s = 1.00×）、`test_fsae_arena` 74/74、`test_racing_driver` 16/16、`test_chaos_and_livery` 37/37、`test_car_capability` 19/19、`test_circuit_ui` 100%、`physics_audit --ci` 60/60 |
 | 2026-11-26（Chaos 按车包络） | Chaos 方案 A：`CAR_CAPABILITY.measure/forPath` 支持显式 `S` 与 `quick` 口径、多配置 `_cacheMap` 缓存、`POWERTRAIN.spec` 测后恢复、cfgKey 纳入 `_ptSpec`；`ChaosTrackPath.forCar(S_cfg)` 共享几何 + 每车 v_max 剖面（`_vmaxFor`/`_roughScaleFor`，`sqrt(1000/mTotal)` 夹 [0.82,1.12] 折减粗糙带/飞坡）；`29b` spawn 用 `path.forCar(S_cfg)` 并记录 `car.path`。`test_chaos_and_livery` 37→**40**（共享几何/剖面差异/缓存 3 项）。quick vs full 实测：`ay0` ≤0.01%、`brk0` ≤0.87%、`acc0` 0%；首次开台 ~1.4–1.5 s/车（6 车 ≈8.7 s），二次 0 ms。回归：chaos 40/40、capability 19/19、lap 23/23（159.7/160.4 s=1.00×）、fsae 74/74、driver 16/16、dom 397、stage 83 |

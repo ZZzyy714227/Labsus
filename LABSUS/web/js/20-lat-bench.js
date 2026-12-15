@@ -19,10 +19,11 @@ const LAT_BENCH = (function () {
       : (typeof window !== 'undefined' ? window.VehicleDynamics15DOF : null);
   }
 
-  function cloneS(over) {
-    const c = Object.assign({}, S);
-    c.front = Object.assign({}, S.front);
-    c.rear = Object.assign({}, S.rear);
+  function cloneS(over, baseS) {
+    const srcS = baseS || (typeof S !== 'undefined' ? S : {});
+    const c = Object.assign({}, srcS);
+    c.front = Object.assign({}, srcS.front);
+    c.rear = Object.assign({}, srcS.rear);
     if (over) {
       if (over.kS_scale) { c.front.kS *= over.kS_scale; c.rear.kS *= over.kS_scale; }
       if (over.arbF_scale && c.front.arb) c.front.arb = Object.assign({}, c.front.arb, { d: c.front.arb.d * Math.sqrt(over.arbF_scale) });
@@ -31,10 +32,26 @@ const LAT_BENCH = (function () {
     return c;
   }
 
-  function makeCar(over) {
+  function makeCar(over, opts) {
     const Ctor = V();
     if (!Ctor) throw new Error('LAT_BENCH: VehicleDynamics15DOF 未加载');
-    return new Ctor(cloneS(over), (typeof SIM !== 'undefined' ? SIM : {}), 0);
+    const o = opts || {};
+    const base = o.snapshot || o.S || (typeof S !== 'undefined' ? S : {});
+    const simBase = o.SIM || (typeof SIM !== 'undefined' ? SIM : {});
+    if (base && base._isSnapshot === true) {
+      if (!over) return new Ctor(base, 0);
+      if (typeof Ctor.compileSnapshot === 'function') {
+        const bs = base.S || {};
+        const f0 = Object.assign({}, bs.front);
+        const r0 = Object.assign({}, bs.rear);
+        if (over.kS_scale) { f0.kS *= over.kS_scale; r0.kS *= over.kS_scale; }
+        if (over.arbF_scale && f0.arb) f0.arb = Object.assign({}, f0.arb, { d: f0.arb.d * Math.sqrt(over.arbF_scale) });
+        if (over.arbR_scale && r0.arb) r0.arb = Object.assign({}, r0.arb, { d: r0.arb.d * Math.sqrt(over.arbR_scale) });
+        return new Ctor(Ctor.compileSnapshot(base, simBase, { over: { front: f0, rear: r0 } }), 0);
+      }
+      return new Ctor(cloneS(over, base.S), base.SIM || simBase, 0);
+    }
+    return new Ctor(cloneS(over, base), simBase, 0);
   }
 
   function settle(car, secs, dt) {
@@ -51,7 +68,7 @@ const LAT_BENCH = (function () {
     const dur = o.dur === undefined ? 6 : o.dur;
     const avg = o.avgSecs === undefined ? 2 : o.avgSecs;
 
-    const car = makeCar(o.over);
+    const car = makeCar(o.over, o);
     settle(car, 0.6, dt);
     const n = Math.round(dur / dt), nAvg = Math.round(avg / dt);
     let sp = 0, sa = 0, sr = 0, sfzF = 0, sfzR = 0, c = 0;
@@ -112,7 +129,7 @@ const LAT_BENCH = (function () {
     const steer = o.steerDeg === undefined ? 4 : o.steerDeg;
     const dur = o.dur === undefined ? 3 : o.dur;
 
-    const car = makeCar(o.over);
+    const car = makeCar(o.over, o);
     settle(car, 0.6, dt);
     const n = Math.round(dur / dt);
     const rSeries = [], phiSeries = [];
@@ -157,7 +174,7 @@ const LAT_BENCH = (function () {
      1.099° 完全吻合 ⇒ 弹簧路径没问题，只有杆路径需要串联折减）。 */
   function analytic(opts) {
     const o = opts || {};
-    const car = makeCar(o.over);
+    const car = makeCar(o.over, o);
     const tF = car.tF, tR = car.tR;
     const keF = (car.Kw_F * car.kT_f) / (car.Kw_F + car.kT_f);
     const keR = (car.Kw_R * car.kT_r) / (car.Kw_R + car.kT_r);
@@ -197,4 +214,6 @@ const LAT_BENCH = (function () {
   };
 })();
 
+if (typeof globalThis !== 'undefined') globalThis.LAT_BENCH = LAT_BENCH;
 if (typeof window !== 'undefined') window.LAT_BENCH = LAT_BENCH;
+if (typeof globalThis !== "undefined" && this !== globalThis) Object.assign(globalThis, { /* @esm-globals */ LAT_BENCH });

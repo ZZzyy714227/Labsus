@@ -510,3 +510,4 @@ function renderSlopeScene(alpha, st){
   ctx.setLineDash([]);
 }
 
+if (typeof globalThis !== "undefined" && this !== globalThis) Object.assign(globalThis, { /* @esm-globals */ renderSlopeScene });

@@ -69,23 +69,26 @@ function sensWheelRate(ax){
   return (ax==="front" ? S.front.kS : S.rear.kS) * mr * mr;
 }
 
-/* —— 可扫参数表：整车 / 弹簧与稳定杆 / 轮胎 / 两轴硬点 —— */
+/* —— 可扫参数表：由 PARAM_SCHEMA 单一真源生成，叠加两轴硬点 —— */
 function sensParamList(){
   const out = [];
+  if (typeof PARAM_SCHEMA !== "undefined" && PARAM_SCHEMA && typeof PARAM_SCHEMA.sensEntries === "function") {
+    PARAM_SCHEMA.sensEntries().forEach(e => out.push(e));
+  } else {
+    const axLabel = { front:"前轴", rear:"后轴" };
+    ["front","rear"].forEach(ax=>{
+      const lb = axLabel[ax];
+      out.push({ key:`kS.${ax}`,  g:"弹簧与稳定杆", label:`${lb}主弹簧刚度`,   unit:"N/mm", dDef:20, get:()=>S[ax].kS,    set:v=>{ S[ax].kS = Math.max(1, v); } });
+      out.push({ key:`arb.${ax}`, g:"弹簧与稳定杆", label:`${lb}ARB 直径`,     unit:"mm",   dDef:10, get:()=>S[ax].arb.d, set:v=>{ S[ax].arb.d = Math.max(0, v); } });
+      out.push({ key:`kT.${ax}`,  g:"弹簧与稳定杆", label:`${lb}轮胎垂向刚度`, unit:"N/mm", dDef:30, get:()=>S[ax].kT,    set:v=>{ S[ax].kT = Math.max(1, v); } });
+      out.push({ key:`W.${ax}`,   g:"轮胎",         label:`${lb}轮胎宽度`,     unit:"mm",   dDef:20, get:()=>S[ax].tire && S[ax].tire.W, set:v=>{ if(S[ax].tire) S[ax].tire.W = Math.max(40, v); } });
+    });
+    out.push({ key:"mSprung", g:"整车", label:"簧载总质量", unit:"kg", dDef:15, get:()=>S.mSprung, set:v=>{ S.mSprung = Math.max(10, v); } });
+    out.push({ key:"mTotal",  g:"整车", label:"整车总质量", unit:"kg", dDef:15, get:()=>S.mTotal,  set:v=>{ S.mTotal  = Math.max(10, v); } });
+  }
   const axLabel = { front:"前轴", rear:"后轴" };
   ["front","rear"].forEach(ax=>{
     const lb = axLabel[ax];
-    out.push({ key:`kS.${ax}`,   g:"弹簧与稳定杆", label:`${lb}主弹簧刚度`,   unit:"N/mm", dDef:20,
-               get:()=>S[ax].kS,        set:v=>{ S[ax].kS = Math.max(1, v); } });
-    /* dDef：换参数时的默认 ±Δ。ARB 给 10（刚度 ∝ d⁴：±6mm 在 d=0 基准上只动 0.35%，
-       太小看不出东西；±10 才是有信息量的行程）。硬点 10mm≈一次真实调整量。 */
-    out.push({ key:`arb.${ax}`,  g:"弹簧与稳定杆", label:`${lb}ARB 直径`,     unit:"mm",   dDef:10,
-               get:()=>S[ax].arb.d,     set:v=>{ S[ax].arb.d = Math.max(0, v); } });
-    out.push({ key:`kT.${ax}`,   g:"弹簧与稳定杆", label:`${lb}轮胎垂向刚度`, unit:"N/mm", dDef:30,
-               get:()=>S[ax].kT,        set:v=>{ S[ax].kT = Math.max(1, v); } });
-    out.push({ key:`W.${ax}`,    g:"轮胎",         label:`${lb}轮胎宽度`,     unit:"mm",   dDef:20,
-               get:()=>S[ax].tire && S[ax].tire.W,
-               set:v=>{ if(S[ax].tire) S[ax].tire.W = Math.max(40, v); } });
     Object.keys(S[ax].hp).forEach(k=>{
       ["X","Y","Z"].forEach((c,ci)=>{
         out.push({ key:`hp.${ax}.${k}.${ci}`, g:`${lb}硬点`, label:`${k} · ${c}`, unit:"mm", dDef:10,
@@ -93,10 +96,6 @@ function sensParamList(){
       });
     });
   });
-  out.push({ key:"mSprung", g:"整车", label:"簧载总质量", unit:"kg", dDef:15,
-             get:()=>S.mSprung, set:v=>{ S.mSprung = Math.max(10, v); } });
-  out.push({ key:"mTotal",  g:"整车", label:"整车总质量", unit:"kg", dDef:15,
-             get:()=>S.mTotal,  set:v=>{ S.mTotal  = Math.max(10, v); } });
   return out;
 }
 function sensParamByKey(k){ return sensParamList().find(p=>p.key===k) || null; }
@@ -243,6 +242,7 @@ function runSensitivitySweep(){
   SENS.busy = true;
   const t0 = (window.performance && performance.now) ? performance.now() : Date.now();
   const vals = SENS_OBJ.map(()=>[]);
+  if (typeof CONFIG_STORE !== "undefined" && CONFIG_STORE) CONFIG_STORE.suspend();
   try{
     for(let i=0;i<n;i++){
       const x = base - delta + (2*delta)*i/(n-1);
@@ -250,13 +250,15 @@ function runSensitivitySweep(){
       rebuild();                                 /* 本地全量重解：机构 + 扫掠 + 准静态 */
       SENS_OBJ.forEach((o,k)=> vals[k].push(o.read()));
     }
+    P.set(base); rebuild();                      /* 精确还原 + 复算，界面回到扫描前状态 */
   } catch(err){
-    SENS.busy = false;
     P.set(base); rebuild();
+    SENS.busy = false;
     if(st) st.textContent = "扫描中断：" + err.message + "（参数已还原）";
     return;
+  } finally {
+    if (typeof CONFIG_STORE !== "undefined" && CONFIG_STORE) CONFIG_STORE.resume();
   }
-  P.set(base); rebuild();                        /* 精确还原 + 复算，界面回到扫描前状态 */
   const ms = ((window.performance && performance.now) ? performance.now() : Date.now()) - t0;
   SENS.busy = false;
 
@@ -704,6 +706,7 @@ function setupSaveCurrent(name){
 function setupLoadInto(id){
   const r = SETUPS.list.find(x=>x.id === id); if(!r) return false;
   SETUPS._loadingSetup = true;
+  if (typeof CONFIG_STORE !== "undefined" && CONFIG_STORE) CONFIG_STORE.suspend();
   try {
     /* 与 loadVehiclePreset 同一路径：整车标量 + 两轴整体替换（+ 全车扩展调校状态） */
     S.vehicleType = r.veh;
@@ -711,7 +714,11 @@ function setupLoadInto(id){
     S.front = deepClone(r.front); S.rear = deepClone(r.rear);
     return _applyFullSetupState(r, { source: "setup_load" });
   } finally {
+    if (typeof CONFIG_STORE !== "undefined" && CONFIG_STORE) CONFIG_STORE.resume();
     SETUPS._loadingSetup = false;
+    if (typeof CONFIG_STORE !== "undefined" && CONFIG_STORE && !CONFIG_STORE.isSuspended()) {
+      CONFIG_STORE.record("载入方案: " + r.name, null, { source: "setup" });
+    }
   }
 }
 function setupDelete(id){
@@ -1027,6 +1034,7 @@ function runSens2Sweep(){
   const now = ()=> (typeof performance!=="undefined" && performance.now) ? performance.now() : Date.now();
   const t0 = now();
   const M = [];
+  if (typeof CONFIG_STORE !== "undefined" && CONFIG_STORE) CONFIG_STORE.suspend();
   try{
     for(let j=0;j<n;j++){
       const row = [];
@@ -1040,6 +1048,7 @@ function runSens2Sweep(){
   } finally {
     /* 无论中途是否出错，两个参数都必须精确还原（与 T1-1 同一条纪律） */
     P.set(bxp); Q.set(byq); rebuild(); refreshDerived(true);
+    if (typeof CONFIG_STORE !== "undefined" && CONFIG_STORE) CONFIG_STORE.resume();
   }
   const flat = M.flat().filter(v=>isFinite(v));
   if(!flat.length){ if(st) st.textContent = "网格内目标量全部不可用（当前工况下该目标无定义）。"; return null; }
@@ -1138,3 +1147,4 @@ function drawSens2Chart(res){
   ctx.fillText(`${res.objLabel}：低 ${fmt(res.min,3)} / 高 ${fmt(res.max,3)} ${res.objUnit}`
              + `（白框 = 当前基准）`, 4, H-14);
 }
+if (typeof globalThis !== "undefined" && this !== globalThis) Object.assign(globalThis, { /* @esm-globals */ SENS, SENS_OBJ, sensSweepVal, sensMetricVal, sensWheelRate, sensParamList, sensParamByKey, buildSensitivityPanel, renderSensResult, drawSensChart, runSensitivitySweep, SETUPS, _setupStorageGet, _setupStorageSet, _setupStorageDel, _captureFullSetupState, _applyFullSetupState, _vehStorageKey, _syncDraftUiWidgets, SETUP_KPI, setupKpiSnapshot, setupListLoad, setupListPersist, setupSaveCurrent, setupLoadInto, setupDelete, setupCompareRows, buildSetupPanel, renderSetupPanel, exportSetupCompareCsv, SENS2, buildSens2Panel, runSens2Sweep, sens2Verdict, renderSens2Result, drawSens2Chart });

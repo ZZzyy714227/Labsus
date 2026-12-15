@@ -13,7 +13,7 @@
     POST /api/v3/kandc/steer         转向扫掠（K&C）
     POST /api/v3/kandc/compliance    力 Compliance 扫掠（K&C）
 
-CORS：开放所有来源（前端为 file:// 双击打开时亦可直连本服务）。
+CORS：开放所有来源（前端需通过本地 HTTP 服务打开，如 start.bat / http.server）。
 端口 8001 避开主仓库冻结的 8000（modeler 后端）。
 """
 from __future__ import annotations
@@ -33,6 +33,7 @@ from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
 
 from src.api import chassis as chassis_service  # noqa: E402
 from src.api import v3service  # noqa: E402
+from src.api.schema_registry import get_coordinate_convention  # noqa: E402
 from src.api.v3models import (  # noqa: E402
     ChassisRequest,
     KandcRequest,
@@ -44,6 +45,7 @@ from src.api.v3models import (  # noqa: E402
     TrackSimRequest,
     TrackSimResponse,
 )
+from src.core.convention import production_convention_dict  # noqa: E402
 from src.core.json_util import wash_json as _wash_json  # noqa: E402
 from src.solver.optimizer import run_multi_objective_optimize  # noqa: E402
 from src.solver.tire_fit import fit_tire_params  # noqa: E402
@@ -88,11 +90,15 @@ app.add_middleware(
 
 @app.get("/api/v3/health")
 def health() -> dict:
+    conv = production_convention_dict()
+    schema_conv = get_coordinate_convention()
     return {
         "status": "ok",
         "engine": "labsus-engine",
         "engine_version": ENGINE_VERSION,
         "api": API_VERSION,
+        "coordinate_convention": conv,
+        "schema_convention_revision": schema_conv.get("specRevision", conv["spec_revision"]),
         "kandc": ["bump", "roll", "steer", "compliance"],
         "solver": "mechanism least_squares TRF + K&C two-level (bushing)",
     }

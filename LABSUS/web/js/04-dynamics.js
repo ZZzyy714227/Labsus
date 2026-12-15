@@ -81,13 +81,16 @@ function isoHarmonics(cls){
    对整车不成立。空间域版本让"路面固定在地上"，车速只影响经过它的快慢。 */
 function isoProfileAtMm(sMeters, cls){
   if(!(sMeters > 0)) return 0;               /* 驶入前路面为零（避免开局瞬态） */
-  const harm = isoHarmonics(cls || S.roadCls || "A");
+  const harm = isoHarmonics(cls || (typeof S !== 'undefined' && S.roadCls) || "A");
   let z = 0;
   for(let i=0;i<harm.length;i++){
     const h = harm[i];
     z += h.amp * Math.cos(2*Math.PI*h.n*sMeters + h.ph);
   }
   return z;
+}
+if (typeof globalThis !== "undefined") {
+  globalThis.isoProfileAtMm = isoProfileAtMm;
 }
 
 /* z(t)：t 为时间 s，返回路面高程 mm（正 = 上凸）。
@@ -265,6 +268,12 @@ function refreshDerived(full){
   SIM.qsRes = solveQuasiStatic();
   SIM.modalAudit = (SIM.qsRes && SIM.qsRes.modal) ? SIM.qsRes.modal : (typeof modalAuditJS==="function" ? modalAuditJS() : null);
   SIM.dirtySweep=true;
+  if (typeof CONFIG_STORE !== "undefined" && CONFIG_STORE && !CONFIG_STORE.isSuspended()) {
+    CONFIG_STORE.scheduleAutoRecord(full ? "rebuild" : "tuning", full ? "悬架/硬点更新" : "弹性/阻尼参数", {
+      coalesceKey: full ? "rebuild" : "refreshDerived",
+      lowPriority: true
+    });
+  }
 }
 
 function rollOffset(half, deg){return (half||790)*Math.tan((deg!==undefined?deg:S.roll)*D2R);}
@@ -431,3 +440,4 @@ const ENTITY_COLORS={
   swHub:"#0099ff", swPlate:"#2fa9d6", swRim:"#3a4149", swGrip:"#1a1e24",
   pedal:"#9aa7b5", masterCyl:"#d9a238", brakeLine:"#b0bcc6"
 };
+if (typeof globalThis !== "undefined" && this !== globalThis) Object.assign(globalThis, { /* @esm-globals */ ROAD_ISO_N0, ROAD_ISO_W, ROAD_ISO_NMIN, ROAD_ISO_NH, ROAD_ISO_SEED, ROAD_ISO, isoRand, isoRmsMm, _isoCache, isoHarmonics, isoProfileAtMm, isoProfileMm, isoLag, roadSignal, stepDyn, SIM, rebuild, refreshDerived, rollOffset, travelR, travelL, simulate, takeBaselineSnapshot, clearBaselineSnapshot, PAL, C, L3, PL, TX, ND, SYSTEM_COLORS, ENTITY_COLORS, ROAD_ISO_NMAX });

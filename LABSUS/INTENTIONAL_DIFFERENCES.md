@@ -235,8 +235,8 @@ sx = √(max(0, s_t² − sy²))   # 侧向先占额度，剩余给纵向
   （`src/solver/transient.py`）为平面 3-DOF 车体 + 准静态侧倾/俯仰代数解 +
   一阶滞后，**不是** 15-DOF。
 - **对拍锚范围（关键）**：`node web/test/tphys_parity.cjs` +
-  `engine/tests/test_tphys_parity.py` 校验的是 `dwb-pro-allinone.html` 内联
-  **TPHYS 闭包**（Python transient 的 JS 移植）与 Python 的等价性，
+  `engine/tests/test_tphys_parity.py` 校验的是活模块 `web/js/09-track.js` 的
+  **TPHYS 闭包**（Python transient 的 JS 移植，原 `dwb-pro-allinone.html` 已封存至 `archive/legacy-web/`）与 Python 的等价性，
   **不覆盖** 11-stages 的 15-DOF 内核。后者目前只有行为阈值断言
   （test_lap_15dof / stage_boot_check / proving_ground_test），并新增
   `web/test/test_15dof_steady.js` 的解析稳态锚（直线 + 定圆）。
@@ -505,3 +505,13 @@ K1 在开关关闭时是唯一异类（已知，B4 登记）。开关打开后�
 4. **前轴滑移守卫中心固定标定**：用 `2.88/By` 而非轮胎模型自己的 `tp.alphaPeak`；缺省胎两者同为 8.25°，但 FSAE 湿滑等异配方胎会偏。改用 `tp.alphaPeak` 实测使 `test_fsae_arena` 74→73，故登记为已知简化（详见 `MODEL_SCOPE.md` §4.2）。
 5. **极速口径**：能力模式 `vTopVeh` 对 gt3/formula 走 410 km/h 分支（实测 GT3 上赛直道 364 km/h），与真实 GT3 ~290 km/h 不符——这是"占位动力 + 有限气动阻力"的已知口径；`test_racing_driver` 的 ≥340 km/h 断言与之耦合，待单独重基线后再改。
 6. **不建模**：轮胎松弛长度（三点曲率预览替代）、转向柱柔度（τ=0.05 s 一阶滞后替代）、驾驶员个体预瞄差异（固定 50 ms 反应距离）。
+
+## Phase C / D · 无构建 Native ESM 依赖图与生产主线坐标系收口（2026-11-27）
+
+1. **零构建 `<script type="module">` 显式依赖图（Phase C）**：
+   - `web/dwb-pro-v4.html` 全部 53 个 `js/*.js` 与 `core/*.js` 统一以 `<script type="module">` 执行（`vendor/three.min.js` 保持 UMD 全局），39 个含顶层声明的脚本通过 `globalThis` 显式导出，同时保持 Node `vm` 回归/对拍脚本零回归。
+   - 新增声明式有向无环图 `web/core/module-graph.js`（Kahn 拓扑排序 + 文档顺序校验）与统一 ES 模块入口 `web/core/app-entry.js`。
+2. **双轨坐标系与历史冻结线收口（Phase D / F-71）**：
+   - 全链路生产主线明确锚定 **`X = outboard (+right), Y = forward (+ahead), Z = up`**（`engine/src/core/convention.py::V3_PRODUCTION_CONVENTION`、`web/js/01b-param-schema.js::coordinateConvention`、`web/core/convention.js`、`GET /api/v3/health` 返回的 `coordinate_convention`）。
+   - `engine/src/legacy/` 中的 V1 历史定义（`V1_FROZEN_CONVENTION`: `X = forward, Y = right, Z = up`）继续作为历史冻结基线严格隔离（由 `test_legacy_isolation.py` 与跨内核特征化门禁看守），`test_v3_chassis.py` 不再跨界导入 `src.legacy`。
+

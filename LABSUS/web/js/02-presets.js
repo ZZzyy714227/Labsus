@@ -467,7 +467,10 @@ function loadVehiclePreset(type, opts) {
   if(typeof ENG!=='undefined'){ENG.result=null;}
   if(typeof CH!=='undefined'){CH.result=null;CH.busy=false;}
 
-  if(typeof rebuild === 'function') rebuild();
+  if(typeof rebuild === 'function') {
+    if (typeof CONFIG_STORE !== "undefined" && CONFIG_STORE) CONFIG_STORE.withSuspended(() => rebuild());
+    else rebuild();
+  }
   
   // Sync Left & Right UI panels if available
   const sel = document.getElementById("topVehSelect");
@@ -539,6 +542,9 @@ function loadVehiclePreset(type, opts) {
   }
   if (typeof SETUPS !== "undefined" && SETUPS && typeof SETUPS.syncUiWidgets === "function") {
     SETUPS.syncUiWidgets();
+  }
+  if (bootDone && canPersist && typeof CONFIG_STORE !== "undefined" && CONFIG_STORE && !CONFIG_STORE.isSuspended()) {
+    CONFIG_STORE.record((isFactoryReset ? "恢复出厂: " : "切换车型: ") + (p.name || type), null, { source: "preset" });
   }
 }
 
@@ -638,3 +644,4 @@ function resolveYawInertia(declaredIz, massKg, wheelbaseMm){
   const L=wheelbaseMm/1000;
   return {iz:massKg*(L*L+1.6*1.6)/12, src:"rectangle:approx"};
 }
+if (typeof globalThis !== "undefined" && this !== globalThis) Object.assign(globalThis, { /* @esm-globals */ VEHICLE_PRESETS, HP_META, S, loadVehiclePreset, initData, MASS_ITEMS_FSAE, massItemsFSAE, massPropsOf, _massPropsCache, fsaeMassProps, resolveYawInertia });

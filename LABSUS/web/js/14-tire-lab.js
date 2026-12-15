@@ -427,3 +427,4 @@ try {
   if (TIRE_LAB.active) TIRE_LAB.applyToState(deepClone(TIRE_LAB.active));
   TIRE_LAB.refreshPresetSelect();
 } catch (e) { console.warn("TIRE_LAB startup restore failed:", e); }
+if (typeof globalThis !== "undefined" && this !== globalThis) Object.assign(globalThis, { /* @esm-globals */ _tlEsc, TIRE_LAB });

@@ -644,3 +644,4 @@ window.openSkidpadStage = openSkidpadStage;
 window.closeSkidpadStage = closeSkidpadStage;
 window.SKIDPAD_STAGE = SKIDPAD_STAGE;
 
+if (typeof globalThis !== "undefined" && this !== globalThis) Object.assign(globalThis, { /* @esm-globals */ SKIDPAD_STAGE, SKIDPAD_CAMS_CONFIG, openSkidpadStage, closeSkidpadStage, skidpadStageLoop, renderSkidpadScene, updateSkidpadHUD, initSkidpadStageEvents });

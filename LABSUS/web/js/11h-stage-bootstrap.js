@@ -59,4 +59,17 @@ requestAnimationFrame(loop);
   }
 })(5);
 
+(function checkHttpOriginGuard(){
+  if(typeof window === "undefined" || typeof location === "undefined" || typeof document === "undefined") return;
+  if(location.protocol !== "file:") return;
+  console.warn("[LABSUS] Open via local HTTP (start.bat or python -m http.server 8000 --directory LABSUS/web); ES Modules & Web Workers are blocked under file://.");
+  if(!document.body || document.getElementById("labsusHttpWarn")) return;
+  const bar = document.createElement("div");
+  bar.id = "labsusHttpWarn";
+  bar.style.cssText = "position:fixed;top:0;left:0;right:0;z-index:99999;background:#7c2d12;color:#fef3c7;padding:8px 14px;font:600 13px/1.4 sans-serif;text-align:center;border-bottom:1px solid #f59e0b;";
+  bar.textContent = "⚠ 请通过本地 HTTP 服务打开本页面（双击 LABSUS/start.bat 或运行 python -m http.server 8000 --directory LABSUS/web）：当前为 file:// 协议，Web Workers 多核并行与原生 ES 模块将被浏览器拦截。";
+  document.body.appendChild(bar);
+})();
 
+
+if (typeof globalThis !== "undefined" && this !== globalThis) Object.assign(globalThis, { /* @esm-globals */ evalBtn, evalCloseBtn });

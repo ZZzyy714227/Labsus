@@ -489,3 +489,4 @@ function drawHUD(v){
   ctx.fillText("1:"+fmt(1/v.s,1),8,14);
 }
 
+if (typeof globalThis !== "undefined" && this !== globalThis) Object.assign(globalThis, { /* @esm-globals */ VDEF, VW, initViews, sizeView, toggleMax, camIso, P2, fitPoints, fitView, dash, dimLine, angArc, drawOverlay, drawAll, drawView, drawGrid, drawHUD });

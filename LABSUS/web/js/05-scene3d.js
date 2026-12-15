@@ -969,3 +969,4 @@ function buildScene(){
   return buildScenePRO();
 }
 
+if (typeof globalThis !== "undefined" && this !== globalThis) Object.assign(globalThis, { /* @esm-globals */ EC, circPts, cylinder, box3D, springPts, bellows3D, arcTube, buildScenePRO, buildGT3Spaceframe, buildBajaSpaceframe, buildDecoupledImpactSpaceframe, buildPowertrainEDU, buildFormulaCentralSteering, buildBrakeHydraulicSystem, addAxleAssemblyPRO, buildScene });

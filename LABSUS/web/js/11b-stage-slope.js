@@ -997,3 +997,4 @@ window.closeSlopeStage = closeSlopeStage;
 window.SLOPE_STAGE = SLOPE_STAGE;
 window.slopeStageLoop = slopeStageLoop;
 
+if (typeof globalThis !== "undefined" && this !== globalThis) Object.assign(globalThis, { /* @esm-globals */ SLOPE_STAGE, SLOPE_CAMS_CONFIG, openSlopeStage, closeSlopeStage, slopeStageLoop, updateSlopeHUD, syncSlopeScenarioUI, initSlopeStageEvents });

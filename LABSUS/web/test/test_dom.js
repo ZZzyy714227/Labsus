@@ -69,10 +69,10 @@ function scriptBlocks(html, name) {
 // ── A. dwb-pro-v4 (唯一前端主入口) ─────────────────────────────
 /* G9 拆分新增：薄壳结构断言（对真实磁盘文件） */
 const v4Raw = fs.readFileSync(path.join(webDir, 'dwb-pro-v4.html'), 'utf8');
-ok(/<script src="js\/01-core.js"><\/script>/.test(v4Raw) &&
-   /<script src="js\/11-stages.js"><\/script>/.test(v4Raw) &&
+ok(/<script\s+type="module"\s+src="js\/01-core\.js"><\/script>/.test(v4Raw) &&
+   /<script\s+type="module"\s+src="js\/11-stages\.js"><\/script>/.test(v4Raw) &&
    v4Raw.indexOf('js/01-core.js') < v4Raw.indexOf('js/11-stages.js'),
-  'G9: 薄壳按序引用 js/ 模块（01 首位、11 末位）');
+  'G9: 薄壳以 <script type="module"> 按序引用 js/ 模块（01 首位、11 后置）');
 ok(/<link rel="stylesheet" href="css\/v4\.css">/.test(v4Raw), 'G9: 薄壳外链 css/v4.css');
 ok(!/<script>/.test(v4Raw), 'G9: 薄壳已无内联大块脚本');
 const fc = readV4Combined();

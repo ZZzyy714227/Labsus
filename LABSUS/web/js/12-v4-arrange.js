@@ -484,9 +484,50 @@ function v4InitTopbar(){
     if(ar)ar.classList.toggle("on",a==="rear");};
   if(af)af.onclick=()=>setAxis("front");
   if(ar)ar.onclick=()=>setAxis("rear");
+  const bindConfigStore=()=>{
+    const cs=(typeof window!=="undefined"&&window.CONFIG_STORE)?window.CONFIG_STORE:null;
+    const ub=document.getElementById("undoBtn"), rb=document.getElementById("redoBtn");
+    if(!cs)return;
+    const syncHistoryBtns=(st)=>{
+      const s=st||cs.getStatus();
+      if(ub){
+        ub.disabled=!s.canUndo;
+        ub.title=s.canUndo?("撤销: "+(s.undoLabel||"上一步")+" (Ctrl+Z)"):"无可撤销历史 (Ctrl+Z)";
+      }
+      if(rb){
+        rb.disabled=!s.canRedo;
+        rb.title=s.canRedo?("重做: "+(s.redoLabel||"下一步")+" (Ctrl+Y)"):"无可重做历史 (Ctrl+Y)";
+      }
+    };
+    if(!cs._v4Bound){
+      cs._v4Bound=true;
+      cs.subscribe(syncHistoryBtns);
+      if(ub)ub.onclick=()=>{
+        const r=cs.undo();
+        if(r&&r.ok&&typeof setKcStatus==="function"&&typeof C!=="undefined"){
+          setKcStatus("已撤销至："+r.entry.label, C.pathC||"#38bdf8");
+        }
+      };
+      if(rb)rb.onclick=()=>{
+        const r=cs.redo();
+        if(r&&r.ok&&typeof setKcStatus==="function"&&typeof C!=="undefined"){
+          setKcStatus("已重做："+r.entry.label, C.pathC||"#38bdf8");
+        }
+      };
+    }
+    syncHistoryBtns();
+  };
+  bindConfigStore();
+  window.addEventListener("labsus-config-store-ready",bindConfigStore);
   document.addEventListener("keydown",e=>{
     const tag=(e.target.tagName||"").toUpperCase();
-    if(tag==="INPUT"||tag==="SELECT"||tag==="TEXTAREA")return;
+    if(tag==="INPUT"||tag==="SELECT"||tag==="TEXTAREA"||(e.target&&e.target.isContentEditable))return;
+    if((e.ctrlKey||e.metaKey)&&!e.altKey){
+      const k=String(e.key||"").toLowerCase();
+      const cs=(typeof window!=="undefined"&&window.CONFIG_STORE)?window.CONFIG_STORE:null;
+      if(cs&&k==="z"&&!e.shiftKey){e.preventDefault();const ub=document.getElementById("undoBtn");if(ub&&!ub.disabled)ub.click();else cs.undo();return;}
+      if(cs&&((k==="y"&&!e.shiftKey)||(k==="z"&&e.shiftKey))){e.preventDefault();const rb=document.getElementById("redoBtn");if(rb&&!rb.disabled)rb.click();else cs.redo();return;}
+    }
     if(e.code==="Space"){e.preventDefault();v4Run();}
     else if(/^Digit[1-4]$/.test(e.code)){v4SetQuad(false);v4ShowView(+e.code.slice(-1)-1);}
   });
@@ -512,3 +553,4 @@ function v4InitTopbar(){
   v4InitViewport();
   v4InitTopbar();
 })();
+if (typeof globalThis !== "undefined" && this !== globalThis) Object.assign(globalThis, { /* @esm-globals */ V4, v4Rgba, V4_TOKEN_KEYS, V4THEMES, v4TintPal, V4_CUSTOM_DEF, V4_CUSTOM_LB, v4CustomCss, v4CustomPal, v4Apply, v4BuildThemePop, v4RenderThemePop, v4InitThemePicker, V4_ANA_T, V4_SET_T, v4ArrangeLeft, v4RestoreAccordions, v4AccSummaries, V4_WIN, v4BuildHero, v4HcSet, v4MirrorHero, v4ShowView, v4SetQuad, v4InitViewport, v4Run, v4InitTopbar });

@@ -159,7 +159,8 @@ function runChecks(webDir, ok, fail, opts) {
   const shellPath = path.join(webDir, 'dwb-pro-v4.html');
   if (!fs.existsSync(shellPath)) { fail('G14: shell 不存在'); return; }
   const shellSrc = fs.readFileSync(shellPath, 'utf8');
-  const order = [...shellSrc.matchAll(/<script\s+src="([^"]+)"><\/script>/g)].map(m => m[1]);
+  const allTags = [...shellSrc.matchAll(/<script\s+(?:type="module"\s+)?src="([^"]+)"><\/script>/g)].map(m => m[1]);
+  const order = allTags.filter(rel => !rel.startsWith('core/'));
   ok(order.length >= 11, `G14: shell 声明的模块数 ≥ 11（实际 ${order.length}）`);
 
   // ── 沙箱 ────────────────────────────────────────────────────

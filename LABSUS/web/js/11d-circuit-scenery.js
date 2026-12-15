@@ -290,3 +290,4 @@ function renderCircuitLandmarks(ctx, projFast, E_x, E_y, lightCfg, lightMode) {
   }
 }
 
+if (typeof globalThis !== "undefined" && this !== globalThis) Object.assign(globalThis, { /* @esm-globals */ CIRCUIT_LIGHTING, renderCircuitLandmarks });

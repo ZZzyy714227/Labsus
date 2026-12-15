@@ -17,25 +17,45 @@
 const COMPARE = (function () {
   const CTRL = (steer, thr) => ({ steer: steer, throttle: thr, brake: 0, drs: false });
   const ENV_FLAT = { grade: 0, bumpNoise: 0 };
-  const slots = { A: null, B: null };
+  const slots = { A: null, B: null, C: null };
 
   function V() {
     return (typeof VehicleDynamics15DOF !== 'undefined') ? VehicleDynamics15DOF
       : (typeof window !== 'undefined' ? window.VehicleDynamics15DOF : null);
   }
 
-  /** 配置指纹：预设 + 两轴关键参数 + 硬点。用于确认 A/B 确实是两个方案 */
-  function configHash() {
-    const hp = (typeof HP !== 'undefined' && HP) ? HP : null;
-    const src = JSON.stringify({
-      v: (typeof S !== 'undefined' && S.vehicleType) || '?',
-      kS: [S.front.kS, S.rear.kS], cR: [S.front.cR, S.rear.cR],
-      mU: [S.front.mU, S.rear.mU], kT: [S.front.kT, S.rear.kT],
-      cam0: [S.front.cam0, S.rear.cam0],
+  function _cloneJson(v) { return v == null ? v : JSON.parse(JSON.stringify(v)); }
+
+  function _srcOf(src) {
+    if (!src || typeof src !== 'object') return (typeof S !== 'undefined' ? S : null);
+    if (src.S && src.S.front && src.S.rear) return src.S;
+    if (src.front && src.rear) return src;
+    return (typeof S !== 'undefined' ? S : null);
+  }
+
+  /** 配置指纹：预设 + 两轴关键参数 + 硬点（支持全局 S / VehicleSnapshot / 方案库记录） */
+  function configHash(src) {
+    if (typeof CONFIG_STORE !== 'undefined' && CONFIG_STORE && typeof CONFIG_STORE.computeHash === 'function') {
+      try {
+        const target = src || (typeof S !== 'undefined' ? {
+          S: S, SIM: (typeof SIM !== 'undefined' ? SIM : {}),
+          ptSpec: (typeof POWERTRAIN !== 'undefined' && POWERTRAIN) ? POWERTRAIN.spec : null
+        } : null);
+        if (target) return CONFIG_STORE.computeHash(target);
+      } catch (e) {}
+    }
+    const cfgS = _srcOf(src);
+    if (!cfgS) return '00000000';
+    const hp = (cfgS.front && cfgS.front.hp) || ((typeof HP !== 'undefined' && HP) ? HP : null);
+    const serialized = JSON.stringify({
+      v: cfgS.vehicleType || cfgS.veh || '?',
+      kS: [cfgS.front.kS, cfgS.rear.kS], cR: [cfgS.front.cR, cfgS.rear.cR],
+      mU: [cfgS.front.mU, cfgS.rear.mU], kT: [cfgS.front.kT, cfgS.rear.kT],
+      cam0: [cfgS.front.cam0, cfgS.rear.cam0],
       hp: hp ? JSON.stringify(hp).length : 0
     });
     let h = 5381;
-    for (let i = 0; i < src.length; i++) h = ((h * 33) ^ src.charCodeAt(i)) >>> 0;
+    for (let i = 0; i < serialized.length; i++) h = ((h * 33) ^ serialized.charCodeAt(i)) >>> 0;
     return h.toString(16).padStart(8, '0');
   }
 
@@ -56,17 +76,37 @@ const COMPARE = (function () {
     return out;
   }
 
-  /* ── 动态层：ride 台的绝对量 ───────────────────────────────────── */
-  function dynamicRows() {
-    if (typeof RIDE_BENCH === 'undefined') return [];
-    const st = RIDE_BENCH.run('step', { ampMm: 5, dur: 2.0 });
-    const fd = RIDE_BENCH.run('freedecay', { dur: 3.0, over: { zeroDamping: true } });
+  function _formatDynamicRows(st, fd) {
+    if (!st || !fd || !st.metrics || !fd.metrics) return [];
     return [
       { key: 't63', name: '阶跃 T63', unit: 'ms', value: st.metrics.t63Ms.toFixed(0) },
       { key: 'overshoot', name: '阶跃超调', unit: '%', value: st.metrics.overshootPct.toFixed(1) },
       { key: 'settle', name: '稳定时间', unit: 'ms', value: st.metrics.settleMs.toFixed(0) },
       { key: 'fn', name: '车身主频（去阻尼）', unit: 'Hz', value: fd.metrics.dominantFreqHz.toFixed(2) }
     ];
+  }
+
+  function _formatTrackRows(r) {
+    if (!r || !r.metrics) return [];
+    return [
+      { key: 'peakAy', name: '峰值侧向加速度', unit: 'g', value: r.metrics.peakAyG.toFixed(3) },
+      { key: 'speedAtPeak', name: '峰值对应车速', unit: 'm/s', value: r.metrics.speedAtPeak.toFixed(0) },
+      { key: 'radiusAtPeak', name: '峰值对应半径', unit: 'm', value: r.metrics.radiusAtPeak.toFixed(1) },
+      { key: 'atLimit', name: '是否到极限', unit: '', value: r.metrics.reachedLimit ? '是' : '否（可再加高速）' }
+    ];
+  }
+
+  /* ── 动态层：ride 台的绝对量（支持 stateless snapshot / S） ───────────── */
+  function dynamicRows(opts) {
+    if (typeof RIDE_BENCH === 'undefined') return [];
+    const o = opts || {};
+    const stepOpt = Object.assign({ ampMm: 5, dur: 2.0 }, o.stepOpts || {});
+    const fdOpt = Object.assign({ dur: 3.0, over: { zeroDamping: true } }, o.freeOpts || {});
+    if (o.snapshot) { stepOpt.snapshot = o.snapshot; fdOpt.snapshot = o.snapshot; }
+    else if (o.S) { stepOpt.S = o.S; fdOpt.S = o.S; if (o.SIM) { stepOpt.SIM = o.SIM; fdOpt.SIM = o.SIM; } }
+    const st = RIDE_BENCH.run('step', stepOpt);
+    const fd = RIDE_BENCH.run('freedecay', fdOpt);
+    return _formatDynamicRows(st, fd);
   }
 
   /* ── 赛道层：受控定圆极限（替代被学习掩盖的圈速）───────────────────
@@ -84,10 +124,13 @@ const COMPARE = (function () {
     const speeds = o.speeds || [8, 10, 12, 14, 16, 18];
     const settle = o.settleSecs === undefined ? 4.0 : o.settleSecs;
     const avgWin = o.avgSecs === undefined ? 1.5 : o.avgSecs;
+    const carCfg = o.snapshot || o.S || (typeof S !== 'undefined' ? S : null);
+    const simCfg = o.snapshot ? {} : (o.SIM || (typeof SIM !== 'undefined' ? SIM : {}));
+    if (!carCfg) return null;
 
     const rows = [];
     for (const u0 of speeds) {
-      const car = new Ctor(S, (typeof SIM !== 'undefined' ? SIM : {}), u0);
+      const car = new Ctor(carCfg, simCfg, u0);
       const n = Math.round(settle / dt);
       const nAvg = Math.round(avgWin / dt);
       let sumAy = 0, cnt = 0, maxR = 0;
@@ -124,27 +167,129 @@ const COMPARE = (function () {
   }
 
   function trackRows(opts) {
-    const r = trackLimit(opts);
-    if (!r) return [];
-    return [
-      { key: 'peakAy', name: '峰值侧向加速度', unit: 'g', value: r.metrics.peakAyG.toFixed(3) },
-      { key: 'speedAtPeak', name: '峰值对应车速', unit: 'm/s', value: r.metrics.speedAtPeak.toFixed(0) },
-      { key: 'radiusAtPeak', name: '峰值对应半径', unit: 'm', value: r.metrics.radiusAtPeak.toFixed(1) },
-      { key: 'atLimit', name: '是否到极限', unit: '', value: r.metrics.reachedLimit ? '是' : '否（可再加高速）' }
-    ];
+    return _formatTrackRows(trackLimit(opts));
+  }
+
+  function _compileCurrentSnapshot() {
+    if (typeof CONFIG_STORE !== 'undefined' && CONFIG_STORE && typeof CONFIG_STORE.compileSnapshot === 'function') {
+      try { return CONFIG_STORE.compileSnapshot(); } catch (e) {}
+    }
+    if (typeof compileVehicleSnapshot === 'function' && typeof S !== 'undefined') {
+      return compileVehicleSnapshot(S, (typeof SIM !== 'undefined' ? SIM : {}), {
+        ptSpec: (typeof POWERTRAIN !== 'undefined' && POWERTRAIN) ? POWERTRAIN.spec : null,
+        ptState: (typeof POWERTRAIN !== 'undefined' && POWERTRAIN) ? POWERTRAIN.state : null
+      });
+    }
+    return null;
+  }
+
+  function _normalizeEntryToSnapshot(item) {
+    if (!item) return null;
+    if (item['_isSnapshot']) return _cloneJson(item);
+    if (item.snapshot && item.snapshot['_isSnapshot']) return _cloneJson(item.snapshot);
+    const recS = item.S || item;
+    if (!recS || !recS.front || !recS.rear) return null;
+
+    const hostS = (typeof S !== 'undefined' && S) ? S : {};
+    const hostSim = (typeof SIM !== 'undefined' && SIM) ? SIM : {};
+    const sObj = {
+      vehicleType: recS.vehicleType || recS.veh || hostS.vehicleType || 'formula',
+      launchMode: recS.launchMode || hostS.launchMode || 'f1_clutch_launch',
+      wb: recS.wb != null ? recS.wb : hostS.wb,
+      hcg: recS.hcg != null ? recS.hcg : hostS.hcg,
+      hs: recS.hs != null ? recS.hs : hostS.hs,
+      mTotal: recS.mTotal != null ? recS.mTotal : hostS.mTotal,
+      mSprung: recS.mSprung != null ? recS.mSprung : hostS.mSprung,
+      brkF: recS.brkF != null ? recS.brkF : (hostS.brkF != null ? hostS.brkF : 0.60),
+      absEnabled: ('absEnabled' in recS) ? !!recS.absEnabled : !!hostS.absEnabled,
+      bsU: recS.bsU != null ? recS.bsU : hostS.bsU,
+      bsD: recS.bsD != null ? recS.bsD : hostS.bsD,
+      kBS: recS.kBS != null ? recS.kBS : hostS.kBS,
+      tireMuFromParams: ('tireMuFromParams' in recS) ? recS.tireMuFromParams : hostS.tireMuFromParams,
+      trMin: recS.trMin != null ? recS.trMin : hostS.trMin,
+      trMax: recS.trMax != null ? recS.trMax : hostS.trMax,
+      qs: recS.qs ? _cloneJson(recS.qs) : (hostS.qs ? _cloneJson(hostS.qs) : {}),
+      front: _cloneJson(recS.front),
+      rear: _cloneJson(recS.rear),
+      perfTiers: item.perfTiers ? _cloneJson(item.perfTiers) : (recS.perfTiers ? _cloneJson(recS.perfTiers) : undefined)
+    };
+    const sameAsHost = (configHash(sObj) === configHash(hostS));
+    const recSim = item.SIM || item.sim || {};
+    const simObj = {
+      clickC: recSim.clickC != null ? recSim.clickC : (hostSim.clickC != null ? hostSim.clickC : 5),
+      clickR: recSim.clickR != null ? recSim.clickR : (hostSim.clickR != null ? hostSim.clickR : 7),
+      damperTableOn: ('damperTableOn' in recSim) ? !!recSim.damperTableOn : !!hostSim.damperTableOn,
+      userTire: ('userTire' in recSim) ? _cloneJson(recSim.userTire) : (sameAsHost && hostSim.userTire ? _cloneJson(hostSim.userTire) : null),
+      userTireF: ('userTireF' in recSim) ? _cloneJson(recSim.userTireF) : (sameAsHost && hostSim.userTireF ? _cloneJson(hostSim.userTireF) : null),
+      userTireR: ('userTireR' in recSim) ? _cloneJson(recSim.userTireR) : (sameAsHost && hostSim.userTireR ? _cloneJson(hostSim.userTireR) : null),
+      bushCalib: recSim.bushCalib ? _cloneJson(recSim.bushCalib) : (hostSim.bushCalib ? _cloneJson(hostSim.bushCalib) : null)
+    };
+    if (sameAsHost && hostSim.swF && hostSim.swR) {
+      simObj.swF = hostSim.swF;
+      simObj.swR = hostSim.swR;
+      simObj.mrRefF = hostSim.mrRefF;
+      simObj.mrRefR = hostSim.mrRefR;
+    }
+
+    let ptSpec = item.ptSpec ? _cloneJson(item.ptSpec)
+      : ((typeof POWERTRAIN !== 'undefined' && POWERTRAIN && POWERTRAIN.spec) ? _cloneJson(POWERTRAIN.spec) : null);
+    if (item.ptDiff && ptSpec) {
+      if (item.ptDiff.diff) ptSpec.diff = _cloneJson(item.ptDiff.diff);
+      if ('diffF' in item.ptDiff) ptSpec.diffF = item.ptDiff.diffF ? _cloneJson(item.ptDiff.diffF) : null;
+      if ('diffR' in item.ptDiff) ptSpec.diffR = item.ptDiff.diffR ? _cloneJson(item.ptDiff.diffR) : null;
+      if ('centerDiff' in item.ptDiff) ptSpec.centerDiff = item.ptDiff.centerDiff ? _cloneJson(item.ptDiff.centerDiff) : null;
+    }
+
+    if (typeof compileVehicleSnapshot === 'function') {
+      const snap = compileVehicleSnapshot(sObj, simObj, { ptSpec: ptSpec });
+      if (item.tireActive) snap.meta = { tireActive: _cloneJson(item.tireActive) };
+      return snap;
+    }
+    return { _isSnapshot: true, schemaVersion: 1, S: sObj, SIM: simObj, ptSpec: ptSpec, ptState: null };
   }
 
   /* ── 采集与对比 ────────────────────────────────────────────────── */
+  function _normSlot(slot) {
+    if (slot === 'C') return 'C';
+    if (slot === 'B') return 'B';
+    return 'A';
+  }
+
   function capture(slot) {
-    const s = (slot === 'B') ? 'B' : 'A';
+    const s = _normSlot(slot);
+    const snap = _compileCurrentSnapshot();
     const rec = {
       slot: s,
-      hash: configHash(),
+      label: '方案 ' + s,
+      hash: configHash(snap),
       at: new Date().toISOString(),
       preset: (typeof S !== 'undefined' && S.vehicleType) || '?',
+      snapshot: snap,
       statics: staticRows(),
       dynamics: dynamicRows(),
       tracks: trackRows()
+    };
+    slots[s] = rec;
+    return rec;
+  }
+
+  async function captureAsync(slot, opts) {
+    const s = _normSlot(slot);
+    const o = opts || {};
+    const snap = _compileCurrentSnapshot();
+    const statics = staticRows();
+    const res = await compareMultiAsync([{ label: '方案 ' + s, preset: (typeof S !== 'undefined' && S.vehicleType) || '?', snapshot: snap, statics: statics }], o);
+    const built = res.records[0];
+    const rec = {
+      slot: s,
+      label: built.label,
+      hash: built.hash,
+      at: new Date().toISOString(),
+      preset: built.preset || ((typeof S !== 'undefined' && S.vehicleType) || '?'),
+      snapshot: snap,
+      statics: built.statics,
+      dynamics: built.dynamics,
+      tracks: built.tracks
     };
     slots[s] = rec;
     return rec;
@@ -198,47 +343,256 @@ const COMPARE = (function () {
   let _refresh = null;
   function setRefreshHook(fn) { _refresh = fn; }
   function snapshotS() {
-    return {
+    const base = {
       veh: S.vehicleType, wb: S.wb, hcg: S.hcg, hs: S.hs,
       mTotal: S.mTotal, mSprung: S.mSprung,
-      front: JSON.parse(JSON.stringify(S.front)),
-      rear: JSON.parse(JSON.stringify(S.rear))
+      brkF: S.brkF, absEnabled: !!S.absEnabled,
+      bsU: S.bsU, bsD: S.bsD, kBS: S.kBS, tireMuFromParams: S.tireMuFromParams,
+      qs: S.qs ? _cloneJson(S.qs) : null,
+      front: _cloneJson(S.front),
+      rear: _cloneJson(S.rear)
     };
+    if (typeof POWERTRAIN !== 'undefined' && POWERTRAIN && POWERTRAIN.spec) {
+      base.ptDiff = {
+        diff: POWERTRAIN.spec.diff ? _cloneJson(POWERTRAIN.spec.diff) : null,
+        diffF: POWERTRAIN.spec.diffF ? _cloneJson(POWERTRAIN.spec.diffF) : null,
+        diffR: POWERTRAIN.spec.diffR ? _cloneJson(POWERTRAIN.spec.diffR) : null,
+        centerDiff: POWERTRAIN.spec.centerDiff ? _cloneJson(POWERTRAIN.spec.centerDiff) : null
+      };
+    }
+    if (typeof SIM !== 'undefined' && SIM) {
+      base.sim = {
+        clickC: SIM.clickC, clickR: SIM.clickR, damperTableOn: !!SIM.damperTableOn,
+        userTire: SIM.userTire ? _cloneJson(SIM.userTire) : null,
+        userTireF: SIM.userTireF ? _cloneJson(SIM.userTireF) : null,
+        userTireR: SIM.userTireR ? _cloneJson(SIM.userTireR) : null
+      };
+    }
+    return base;
   }
   function applyScheme(rec) {
     if (!rec) return;
-    if (rec.veh !== undefined) S.vehicleType = rec.veh;
-    if (rec.wb !== undefined) S.wb = rec.wb;
-    if (rec.hcg !== undefined) S.hcg = rec.hcg;
-    if (rec.hs !== undefined) S.hs = rec.hs;
-    if (rec.mTotal !== undefined) S.mTotal = rec.mTotal;
-    if (rec.mSprung !== undefined) S.mSprung = rec.mSprung;
-    if (rec.front) S.front = JSON.parse(JSON.stringify(rec.front));
-    if (rec.rear) S.rear = JSON.parse(JSON.stringify(rec.rear));
+    const srcS = (rec.S && rec.S.front && rec.S.rear) ? rec.S : rec;
+    if (srcS.vehicleType !== undefined) S.vehicleType = srcS.vehicleType;
+    else if (srcS.veh !== undefined) S.vehicleType = srcS.veh;
+    if (srcS.wb !== undefined) S.wb = srcS.wb;
+    if (srcS.hcg !== undefined) S.hcg = srcS.hcg;
+    if (srcS.hs !== undefined) S.hs = srcS.hs;
+    if (srcS.mTotal !== undefined) S.mTotal = srcS.mTotal;
+    if (srcS.mSprung !== undefined) S.mSprung = srcS.mSprung;
+    if (srcS.brkF !== undefined) S.brkF = srcS.brkF;
+    if ('absEnabled' in srcS) S.absEnabled = !!srcS.absEnabled;
+    if (srcS.bsU !== undefined) S.bsU = srcS.bsU;
+    if (srcS.bsD !== undefined) S.bsD = srcS.bsD;
+    if (srcS.kBS !== undefined) S.kBS = srcS.kBS;
+    if ('tireMuFromParams' in srcS) S.tireMuFromParams = srcS.tireMuFromParams;
+    if (srcS.qs) S.qs = Object.assign({}, S.qs || {}, _cloneJson(srcS.qs));
+    if (srcS.front) S.front = _cloneJson(srcS.front);
+    if (srcS.rear) S.rear = _cloneJson(srcS.rear);
+    if (rec.sim && typeof SIM !== 'undefined' && SIM) {
+      if ('clickC' in rec.sim) SIM.clickC = rec.sim.clickC;
+      if ('clickR' in rec.sim) SIM.clickR = rec.sim.clickR;
+      if ('damperTableOn' in rec.sim) SIM.damperTableOn = !!rec.sim.damperTableOn;
+      if ('userTire' in rec.sim) SIM.userTire = rec.sim.userTire ? _cloneJson(rec.sim.userTire) : null;
+      if ('userTireF' in rec.sim) SIM.userTireF = rec.sim.userTireF ? _cloneJson(rec.sim.userTireF) : null;
+      if ('userTireR' in rec.sim) SIM.userTireR = rec.sim.userTireR ? _cloneJson(rec.sim.userTireR) : null;
+    }
+    if (rec.ptDiff && typeof POWERTRAIN !== 'undefined' && POWERTRAIN && POWERTRAIN.spec) {
+      if (rec.ptDiff.diff) POWERTRAIN.spec.diff = _cloneJson(rec.ptDiff.diff);
+      POWERTRAIN.spec.diffF = rec.ptDiff.diffF ? _cloneJson(rec.ptDiff.diffF) : null;
+      POWERTRAIN.spec.diffR = rec.ptDiff.diffR ? _cloneJson(rec.ptDiff.diffR) : null;
+      POWERTRAIN.spec.centerDiff = rec.ptDiff.centerDiff ? _cloneJson(rec.ptDiff.centerDiff) : null;
+      if (typeof POWERTRAIN.resetState === 'function') POWERTRAIN.resetState();
+    }
     if (typeof _refresh === 'function') _refresh();
   }
   function restoreS(snap) {
-    S.vehicleType = snap.veh; S.wb = snap.wb; S.hcg = snap.hcg; S.hs = snap.hs;
-    S.mTotal = snap.mTotal; S.mSprung = snap.mSprung;
-    S.front = snap.front; S.rear = snap.rear;
-    if (typeof _refresh === 'function') _refresh();
+    applyScheme(snap);
   }
 
-  /** 对一个方案快照采集三层指标（不动 UI） */
+  /** 对一个方案快照采集三层指标（不动 UI，挂起 ConfigStore 历史避免污染） */
   function captureScheme(rec, label) {
+    const cs = (typeof CONFIG_STORE !== 'undefined' && CONFIG_STORE) ? CONFIG_STORE : null;
+    if (cs) cs.suspend();
     const snap = snapshotS();
     let out = null;
     try {
       applyScheme(rec);
+      const compiled = _compileCurrentSnapshot();
       out = {
         label: label || rec.name || '?',
-        hash: configHash(),
+        hash: configHash(compiled || rec),
+        snapshot: compiled,
         statics: staticRows(), dynamics: dynamicRows(), tracks: trackRows()
       };
     } finally {
       restoreS(snap);
+      if (cs) cs.resume();
     }
     return out;
+  }
+
+  /**
+   * Stateless multi-core concurrent A/B/C (or up to 6 setup) comparison via `LABSUS_WORKERS`.
+   * Executes Ride/Track/Capability physics strictly against immutable snapshots with zero global mutation.
+   */
+  async function compareMultiAsync(items, opts) {
+    const o = opts || {};
+    const rawList = Array.isArray(items) ? items : [];
+    const normalized = [];
+
+    for (let i = 0; i < rawList.length; i++) {
+      const it = rawList[i];
+      if (typeof it === 'string' && slots[_normSlot(it)]) {
+        const sRec = slots[_normSlot(it)];
+        normalized.push({
+          label: sRec.label || ('方案 ' + _normSlot(it)),
+          preset: sRec.preset || '?',
+          snapshot: _normalizeEntryToSnapshot(sRec),
+          statics: Array.isArray(sRec.statics) ? sRec.statics.slice() : null,
+          source: sRec
+        });
+      } else if (it && typeof it === 'object') {
+        const snap = _normalizeEntryToSnapshot(it);
+        if (!snap) continue;
+        normalized.push({
+          label: it.label || it.name || ('方案 ' + String.fromCharCode(65 + normalized.length)),
+          preset: it.veh || (snap.S && snap.S.vehicleType) || '?',
+          snapshot: snap,
+          statics: Array.isArray(it.statics) ? it.statics.slice() : null,
+          source: it
+        });
+      }
+    }
+    if (!normalized.length) {
+      return { records: [], diff: null, paramDiffs: [], backend: 'none' };
+    }
+
+    const needStaticPass = !o.skipStatics && normalized.some((x) => !x.statics || !x.statics.length);
+    if (needStaticPass && typeof S !== 'undefined') {
+      const cs = (typeof CONFIG_STORE !== 'undefined' && CONFIG_STORE) ? CONFIG_STORE : null;
+      if (cs) cs.suspend();
+      const baseSnap = snapshotS();
+      try {
+        for (let i = 0; i < normalized.length; i++) {
+          const item = normalized[i];
+          if (item.statics && item.statics.length) continue;
+          applyScheme(item.source && !item.source['_isSnapshot'] ? item.source : item.snapshot);
+          item.statics = staticRows();
+          const freshSnap = _compileCurrentSnapshot();
+          if (freshSnap) item.snapshot = freshSnap;
+        }
+      } finally {
+        restoreS(baseSnap);
+        if (cs) cs.resume();
+      }
+    }
+
+    const tasks = [];
+    const perSlotTaskCount = o.includeCapability ? 4 : 3;
+    const stepOpts = Object.assign({ ampMm: 5, dur: 2.0 }, o.stepOpts || {});
+    const freeOpts = Object.assign({ dur: 3.0, over: { zeroDamping: true } }, o.freeOpts || {});
+    const trackOpts = o.trackOpts || {};
+
+    for (let i = 0; i < normalized.length; i++) {
+      const snap = normalized[i].snapshot;
+      tasks.push({ type: 'runRideBench', test: 'step', snapshot: snap, opts: stepOpts });
+      tasks.push({ type: 'runRideBench', test: 'freedecay', snapshot: snap, opts: freeOpts });
+      tasks.push({ type: 'runTrackLimit', snapshot: snap, opts: trackOpts });
+      if (o.includeCapability) {
+        tasks.push({ type: 'measureCapability', snapshot: snap, quick: o.quickCapability !== false });
+      }
+    }
+
+    const pool = o.pool || ((typeof LABSUS_WORKERS !== 'undefined' && LABSUS_WORKERS) ? LABSUS_WORKERS : null);
+    let results = null;
+    let backend = 'main_thread_stateless';
+
+    if (pool && typeof pool.runBatch === 'function') {
+      results = await pool.runBatch(tasks);
+      const stPool = (typeof pool.getStats === 'function') ? pool.getStats() : null;
+      backend = (stPool && stPool.backend) ? stPool.backend : 'worker_pool';
+    } else {
+      results = tasks.map((t) => {
+        if (t.type === 'runRideBench') return RIDE_BENCH.run(t.test, Object.assign({}, t.opts, { snapshot: t.snapshot }));
+        if (t.type === 'runTrackLimit') return trackLimit(Object.assign({}, t.opts, { snapshot: t.snapshot }));
+        if (t.type === 'measureCapability' && typeof CAR_CAPABILITY !== 'undefined') {
+          return { cap: CAR_CAPABILITY.measure({ snapshot: t.snapshot, quick: t.quick, force: true }) };
+        }
+        return null;
+      });
+    }
+
+    const records = [];
+    for (let i = 0; i < normalized.length; i++) {
+      const base = i * perSlotTaskCount;
+      const stRes = results[base];
+      const fdRes = results[base + 1];
+      const tkRes = results[base + 2];
+      const capWrap = o.includeCapability ? results[base + 3] : null;
+      const capObj = (capWrap && capWrap.cap) ? capWrap.cap : capWrap;
+
+      const statRows = normalized[i].statics || [];
+      const dynRows = _formatDynamicRows(stRes, fdRes);
+      const trkRows = _formatTrackRows(tkRes);
+      if (capObj && typeof capObj.ayMaxG === 'number') {
+        trkRows.push({ key: 'capAyMax', name: '包络峰值侧向 g', unit: 'g', value: capObj.ayMaxG.toFixed(3) });
+        if (typeof capObj.axMaxG === 'number') {
+          trkRows.push({ key: 'capAxMax', name: '包络峰值加速 g', unit: 'g', value: capObj.axMaxG.toFixed(3) });
+        }
+      }
+
+      records.push({
+        label: normalized[i].label,
+        preset: normalized[i].preset,
+        hash: configHash(normalized[i].snapshot),
+        snapshot: normalized[i].snapshot,
+        statics: statRows,
+        dynamics: dynRows,
+        tracks: trkRows
+      });
+    }
+
+    const multiDiff = records.length >= 2 ? diffMulti(records) : null;
+    const paramDiffs = [];
+    if (records.length >= 2 && typeof CONFIG_STORE !== 'undefined' && CONFIG_STORE && typeof CONFIG_STORE.diffSnapshots === 'function') {
+      for (let i = 1; i < records.length; i++) {
+        paramDiffs.push(Object.assign(
+          { baseLabel: records[0].label, targetLabel: records[i].label },
+          CONFIG_STORE.diffSnapshots(records[0].snapshot, records[i].snapshot)
+        ));
+      }
+    }
+    return { records: records, diff: multiDiff, paramDiffs: paramDiffs, backend: backend };
+  }
+
+  function diffSlots(keys) {
+    const order = Array.isArray(keys) ? keys : ['A', 'B', 'C'];
+    const active = order.map((k) => slots[_normSlot(k)]).filter(Boolean);
+    if (active.length < 2) return null;
+    const recs = active.map((r) => ({
+      label: r.label || ('方案 ' + r.slot),
+      hash: r.hash,
+      statics: r.statics,
+      dynamics: r.dynamics,
+      tracks: r.tracks
+    }));
+    const d = diffMulti(recs);
+    const paramDiffs = [];
+    if (typeof CONFIG_STORE !== 'undefined' && CONFIG_STORE && typeof CONFIG_STORE.diffSnapshots === 'function') {
+      const snap0 = active[0].snapshot;
+      if (snap0) {
+        for (let i = 1; i < active.length; i++) {
+          if (active[i].snapshot) {
+            paramDiffs.push(Object.assign(
+              { baseLabel: recs[0].label, targetLabel: recs[i].label },
+              CONFIG_STORE.diffSnapshots(snap0, active[i].snapshot)
+            ));
+          }
+        }
+      }
+    }
+    return Object.assign({}, d, { paramDiffs: paramDiffs });
   }
 
   /** N 方案对比：第一列作基准，其余给 Δ% */
@@ -358,13 +712,16 @@ const COMPARE = (function () {
   }
 
   return {
-    capture: capture, diff: diff, toCsv: toCsv, slots: slots,
+    capture: capture, captureAsync: captureAsync, diff: diff, diffABC: diffSlots, diffSlots: diffSlots,
+    toCsv: toCsv, slots: slots,
     staticRows: staticRows, dynamicRows: dynamicRows, trackRows: trackRows,
     trackLimit: trackLimit, configHash: configHash,
-    captureScheme: captureScheme, diffMulti: diffMulti, toCsvMulti: toCsvMulti,
+    captureScheme: captureScheme, compareMultiAsync: compareMultiAsync,
+    diffMulti: diffMulti, toCsvMulti: toCsvMulti,
     setRefreshHook: setRefreshHook, snapshotS: snapshotS,
     dashboard: dashboard
   };
 })();
 
 if (typeof window !== 'undefined') window.COMPARE = COMPARE;
+if (typeof globalThis !== "undefined" && this !== globalThis) Object.assign(globalThis, { /* @esm-globals */ COMPARE });

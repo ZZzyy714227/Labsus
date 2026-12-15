@@ -1667,15 +1667,15 @@ assert(stSrc.indexOf("(ctrl.throttle > 1e-6) ? (throttleCmd / ctrl.throttle) : 1
   "8.8 C2 接线：松油门 tcsScale = 1（TCS 只在给油切驱动时介入）");
 assert(stSrc.indexOf("(throttleCmd / ctrl.throttle) : 0") < 0,
   "8.8 C2 接线：旧的 tcsScale=0（抹掉发动机制动/回收）已移除");
-assert(stSrc.indexOf("POWERTRAIN.hasRealDrivetrain()) ? 1 : drivePowerFactor") >= 0,
+assert(stSrc.indexOf(".hasRealDrivetrain()) ? 1 : drivePowerFactor") >= 0,
   "8.8 I3 接线：ptDriveScale = hasRealDrivetrain() ? 1 : drivePowerFactor");
 assert(stSrc.indexOf("* ptDriveScale * tcsScale") >= 0, "8.8 I3 接线：ptOut 分支改用 ptDriveScale");
 assert(stSrc.indexOf("throttleCmd * 480.0 * drivePowerFactor") >= 0,
   "8.8 I3 接线：legacy 回退分支仍用 drivePowerFactor（保对拍锚）");
-assert(stSrc.indexOf("POWERTRAIN.reflectedInertiaPerDriveWheel()") >= 0, "8.8 I1 接线：取每驱动轮反射惯量");
-assert(stSrc.indexOf("POWERTRAIN.isDriveWheel(w.id)") >= 0, "8.8 I1 接线：只加到驱动轮");
-assert(stSrc.indexOf("POWERTRAIN.reflectedInertia()") < 0, "8.8 I1 接线：旧的全 4 轮 ptIw 调用已移除");
-assert(stSrc.indexOf("POWERTRAIN.shiftCmdFromRpm(this._ptShiftRpm)") >= 0, "8.8 C3 接线：转速律换挡生产者已接入");
+assert(stSrc.indexOf(".reflectedInertiaPerDriveWheel()") >= 0, "8.8 I1 接线：取每驱动轮反射惯量");
+assert(stSrc.indexOf(".isDriveWheel(w.id)") >= 0, "8.8 I1 接线：只加到驱动轮");
+assert(stSrc.indexOf("reflectedInertia()") < 0, "8.8 I1 接线：旧的全 4 轮 ptIw 调用已移除");
+assert(stSrc.indexOf(".shiftCmdFromRpm(this._ptShiftRpm)") >= 0, "8.8 C3 接线：转速律换挡生产者已接入");
 assert(stSrc.indexOf("ptOut.shiftRpm") >= 0, "8.8 C3 接线：转速源取 step() 返回的 shiftRpm（架构感知）");
 assert(stSrc.indexOf('_gbt === "manual"') >= 0,
   "8.8 C3 接线：外部生产者只对 manual 生效（auto/dct/seq/cvt 由 step 内 autoShift 按 spec 的 autoUp/DownFrac）");

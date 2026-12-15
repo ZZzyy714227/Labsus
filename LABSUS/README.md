@@ -66,7 +66,9 @@
 
 ## 快速开始
 
-**浏览器直接打开（零依赖）**
+> **运行前提**：前端使用原生 ES Modules (`<script type="module">`) 与多核 Web Workers，**请通过本地 HTTP 服务打开**（不支持直接 `file://` 双击打开）。
+
+**命令行一键本地 HTTP（零依赖）**
 
 ```bash
 python -m http.server 8000 --directory LABSUS/web
@@ -94,14 +96,14 @@ python LABSUS/engine/server.py   # API 文档：http://127.0.0.1:8001/docs
 cd LABSUS
 
 # 一键运行全量门禁（退出码非零即失败）
-python tools/gates/check_all.py           # 53 项：ruff / pytest / 44 套 node / 三对拍 / 溯源 / 文档 / 基线
+python tools/gates/check_all.py           # 54 项：ruff / pytest / 45 套 node / 三对拍 / 溯源 / 文档 / 基线
 python tools/gates/check_all.py --quick   # 5 项秒级检查（ruff / 角色审计 / 溯源 / 文档 / 基线）
 
 # 独立验证入口
 pytest engine/tests -q                 # 373 passed / 1 skipped（skip = OptimumK 未录入，显式）
 ruff check engine                      # All checks passed
-node web/test/test_dom.js              # 397 断言：薄壳结构 / 双端同构 / 回归守卫
-node web/test/stage_boot_check.js      # 83 断言：模块序 / TDZ / 三舞台 20 帧
+node web/test/test_dom.js              # 399 断言：薄壳结构 / 双端同构 / 回归守卫
+node web/test/stage_boot_check.js      # 84 断言：模块序 / TDZ / 三舞台 20 帧
 node web/test/tphys_parity.cjs         # JS TPHYS ↔ Python transient 对拍（实测 worst 0.35%）
 node web/test/kc_parity.cjs            # 4 预设双轴 K&C / ARB / 第3元件 / Modal 对拍（< 1e-4）
 node web/test/k1_k3_steady_parity.cjs  # K1 15-DOF ↔ K3 Python transient 六工况稳态对拍
@@ -122,8 +124,10 @@ LABSUS/                           # 工程代码根
 │   │   └── v4.css                # V4 布局编排与双主题令牌
 │   ├── vendor/
 │   │   └── three.min.js          # Three.js r147 离线 WebGL 渲染内核
-│   ├── js/                       # 按文件名序加载的核心域模块（共 52 模块，单一职责拆分）
+│   ├── core/                     # 原生 ES Module + Web Workers 多核计算底座（VehicleSnapshot 与 Worker Pool）
+│   ├── js/                       # 按文件名序加载的核心域模块（共 53 模块，单一职责拆分）
 │   │   ├── 01-core.js            # 数学库 / 状态管理 / 矩阵运算
+│   │   ├── 01b-param-schema.js   # 单一真源参数注册表 (UI/AI/Diff/后端边界驱动)
 │   │   ├── 02-presets.js         # 八大车型预设 (FSAE / Formula-E EV / LMP1-H / GT3 / Drift V8 / Baja / Trophy Truck)
 │   │   ├── 02b-livery-modes.js   # 六色涂装调教映射与 6 车异构大乱斗配置构建
 │   │   ├── 02c-vehicle-classes.js# 五种起步弹射模式 / 八大车型动力单元与悬架差异注册表
@@ -175,7 +179,7 @@ LABSUS/                           # 工程代码根
 │   │   ├── 29-chaos-arena.js     # 魔鬼极限多人竞速赛道（9.4m宽道 / 直道3D飞坡 / 左右·高低立交分叉 / 垂直360°大回环）
 │   │   ├── 29b-chaos-stage.js    # 排位赛+五灯发车 / P1禁氮+后车AI氮气 / 6车WebGL混战与赛后遥测对比图表
 │   │   └── 30-sound-engine.js    # Web Audio 物理合成音效引擎（ICE咆哮/EV嘶吼/轮胎尖叫/飞坡落地/碰撞/五灯）
-│   └── test/                     # 前端 44 套回归 + physics_audit + 三对拍
+│   └── test/                     # 前端 45 套回归 + physics_audit + 三对拍
 ├── engine/                       # Python FastAPI 数值计算引擎
 │   ├── server.py                 # FastAPI 入口服务 (:8001)
 │   ├── src/                      # 求解器源码 (K&C / 衬套 / 全局优化 / Pacejka / 瞬态)

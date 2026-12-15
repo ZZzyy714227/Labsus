@@ -52,3 +52,4 @@ const fmt=(v,d)=>(v===null||v===undefined||!isFinite(v))?"--":v.toFixed(d===unde
 const sfmt=(v,d)=>{const s=fmt(v,d);return(isFinite(v)&&v>0)?"+"+s:s;};
 function deepClone(obj){ return JSON.parse(JSON.stringify(obj)); }
 
+if (typeof globalThis !== "undefined" && this !== globalThis) Object.assign(globalThis, { /* @esm-globals */ abs, D2R, add, sub, mul, dot, cross, len, nrm, dst, cpy, lerp3, clamp, perpOf, qId, qNorm, qMul, qAA, qM, mApply, polarQ, fmt, sfmt, deepClone, sqrt, sin, cos, atan2, acos, PI, R2D });

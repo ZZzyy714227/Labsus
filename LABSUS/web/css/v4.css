@@ -44,6 +44,7 @@
   color:var(--ink-2);font:500 10px var(--font-ui);padding:3px 8px;border-radius:var(--r-md);cursor:pointer;transition:.15s}
 .v4-mini:hover{background:var(--glass-hov);color:var(--ink-1)}
 .v4-mini.on{background:var(--pri-fill);border-color:var(--pri-bd);color:var(--ink-1)}
+.v4-mini:disabled{opacity:.38;cursor:not-allowed;pointer-events:none}
 /* 覆盖 fullchassis.css:266 #vp（2x2 grid 基）：v4 舞台列内补 flex 尺寸与内边距；
    grid 模板继承基规则，单视口模式见下方 .vp-single */
 #vp{flex:1 1 auto;min-height:0;padding:8px}

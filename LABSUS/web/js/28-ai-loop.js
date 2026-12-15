@@ -61,8 +61,12 @@
     return { ok: true, errors: [], proposal: obj };
   }
 
-  /* ── 2. 白名单 / 边界匹配 ───────────────────────────────────────── */
+  /* ── 2. 白名单 / 边界匹配（优先复用 PARAM_SCHEMA 单一真源） ─────────── */
+  function _schema() { return (global.PARAM_SCHEMA && typeof global.PARAM_SCHEMA.readPath === "function") ? global.PARAM_SCHEMA : null; }
+
   function matchWhitelist(path, patterns) {
+    const ps = _schema();
+    if (ps && typeof ps.matchWhitelist === "function") return ps.matchWhitelist(path, patterns);
     if (typeof path !== "string" || !path) return false;
     return (patterns || []).some(p => {
       if (typeof p !== "string" || !p) return false;
@@ -72,6 +76,8 @@
   }
 
   function boundFor(path, bounds) {
+    const ps = _schema();
+    if (ps && typeof ps.boundFor === "function") return ps.boundFor(path, bounds);
     if (!bounds || typeof bounds !== "object") return null;
     if (Array.isArray(bounds[path])) return bounds[path];
     const keys = Object.keys(bounds).filter(k => Array.isArray(bounds[k]) && path.indexOf(k + ".") === 0);
@@ -207,6 +213,10 @@
 
   /** 读取某 path 的当前值（供 diff / 复跑对比用）；不存在返回 undefined */
   function readPath(path) {
+    const ps = _schema();
+    if (ps) {
+      return ps.readPath(path, { S: _S(), SIM: _SIM(), POWERTRAIN: _PT(), TIRE_LAB: typeof TIRE_LAB !== "undefined" ? TIRE_LAB : null });
+    }
     const S = _S(), SIM = _SIM();
     if (!S) return undefined;
     const seg = String(path || "").split(".");
@@ -272,6 +282,10 @@
 
   /** 写入某 path；返回 {ok, error}。只做单点写入，原子性由 apply 的快照保证 */
   function writePath(path, value) {
+    const ps = _schema();
+    if (ps) {
+      return ps.writePath(path, value, { S: _S(), SIM: _SIM(), POWERTRAIN: _PT(), TIRE_LAB: typeof TIRE_LAB !== "undefined" ? TIRE_LAB : null });
+    }
     const S = _S(), SIM = _SIM();
     if (!S) return { ok: false, error: "S 未初始化" };
     const seg = String(path || "").split(".");
@@ -420,10 +434,13 @@
     };
   }
 
-  function restore(snap) {
+  function restore(snap, opts) {
+    const o = opts || {};
     const S = _S(), SIM = _SIM(), PT = _PT();
     const TL = (typeof TIRE_LAB !== "undefined" && TIRE_LAB) ? TIRE_LAB : null;
     if (!snap) return false;
+    const cs = (typeof CONFIG_STORE !== "undefined" && CONFIG_STORE) ? CONFIG_STORE : null;
+    if (cs) cs.suspend();
     try {
       if (snap.S && S) {
         Object.keys(snap.S).forEach(k => { S[k] = snap.S[k]; });
@@ -449,8 +466,17 @@
         if (typeof PT.resetState === "function") PT.resetState();
       }
       _rebuild();
-      return true;
-    } catch (e) { return false; }
+    } catch (e) {
+      if (cs) cs.resume();
+      return false;
+    }
+    if (cs) {
+      cs.resume();
+      if (o.recordHistory !== false && !cs.isSuspended()) {
+        cs.record(o.historyLabel || "恢复快照", null, { source: o.historySource || "restore" });
+      }
+    }
+    return true;
   }
 
   function _rebuild() {
@@ -462,16 +488,25 @@
     const list = Array.isArray(changes) ? changes : ((changes && changes.changes) || []);
     const snap = snapshot();
     const applied = [];
-    for (let i = 0; i < list.length; i++) {
-      const c = list[i];
-      const r = writePath(c && c.path, c && c.value);
-      if (!r.ok) {
-        restore(snap);
-        return { ok: false, error: "应用失败（已回滚）：" + (r.error || (c && c.path)), applied: [], snapshot: snap };
+    const cs = (typeof CONFIG_STORE !== "undefined" && CONFIG_STORE) ? CONFIG_STORE : null;
+    if (cs) cs.suspend();
+    try {
+      for (let i = 0; i < list.length; i++) {
+        const c = list[i];
+        const r = writePath(c && c.path, c && c.value);
+        if (!r.ok) {
+          restore(snap);
+          return { ok: false, error: "应用失败（已回滚）：" + (r.error || (c && c.path)), applied: [], snapshot: snap };
+        }
+        applied.push({ path: c.path, value: c.value });
       }
-      applied.push({ path: c.path, value: c.value });
+      _rebuild();
+    } finally {
+      if (cs) cs.resume();
     }
-    _rebuild();
+    if (cs && !cs.isSuspended()) {
+      cs.record("AI 调校应用 (" + applied.length + " 项)", null, { source: "ai" });
+    }
     if (typeof SETUPS !== "undefined" && SETUPS && typeof SETUPS.saveDraft === "function" &&
         SETUPS.isAutoDraftEnabled && SETUPS.isAutoDraftEnabled()) {
       SETUPS.saveDraft("ai_apply", (typeof _S === "function" && _S()) ? _S().vehicleType : "formula");
@@ -577,7 +612,7 @@
     };
   }
 
-  const CHASSIS_VAR_TO_PATH = {
+  const CHASSIS_VAR_TO_PATH = (_schema() && _schema().getAiPolicy().chassisVarToPath) || {
     k_s_front: { path: "springs.front.kSNmm", unit: "N/mm" },
     k_s_rear: { path: "springs.rear.kSNmm", unit: "N/mm" },
     arb_d_front: { path: "arb.front.dMm", unit: "mm" },
@@ -755,7 +790,7 @@
         after = await runAll(Object.assign({ includeFsae: true, includeProving: true }, o.runOpts || {}));
       }
     } catch (e) {
-      restore(ap.snapshot);
+      restore(ap.snapshot, { recordHistory: false });
       return { ok: false, error: "复跑失败（已回滚到应用前状态）：" + (e && e.message), apply: ap };
     }
 

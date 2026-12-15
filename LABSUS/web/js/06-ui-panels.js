@@ -41,6 +41,11 @@ function rowSlider(b,zh,en,unit,min,max,step,get,set,dec){
     const lo=typeof min==="function"?min():min, hi=typeof max==="function"?max():max;
     set(clamp(parseFloat(v),lo,hi));
     flash();
+    if(typeof CONFIG_STORE!=="undefined"&&CONFIG_STORE&&!CONFIG_STORE.isSuspended()){
+      if(en!=="WHEEL TRAVEL"&&en!=="BODY ROLL"&&en!=="FRONT RACK"&&en!=="TRAVEL AMP"&&en!=="FREQ"){
+        CONFIG_STORE.scheduleAutoRecord("slider",zh,{coalesceKey:"slider:"+en});
+      }
+    }
   };
   sl.oninput=()=>push(sl.value);
   nb.onchange=()=>push(nb.value);
@@ -54,6 +59,13 @@ function rowSlider(b,zh,en,unit,min,max,step,get,set,dec){
     if(document.activeElement!==nb)nb.value=fmt(v,dec===undefined?1:dec);
   });
   return r;
+}
+function rowSchemaSlider(host, schemaId, fallback){
+  if(typeof PARAM_SCHEMA!=="undefined"&&PARAM_SCHEMA&&typeof PARAM_SCHEMA.uiSliderSpec==="function"){
+    const sp=PARAM_SCHEMA.uiSliderSpec(schemaId);
+    return rowSlider(host,sp.zh,sp.en,sp.unit,sp.min,sp.max,sp.step,sp.get,sp.set,sp.dec);
+  }
+  return fallback ? rowSlider(host, ...fallback) : null;
 }
 function rowBtns(b,list){
   const r=E("div","btnrow");
@@ -208,8 +220,7 @@ function buildLeft(){
   rowSlider(b,"车身侧倾角","BODY ROLL","°",-5,5,0.1,()=>S.roll,v=>S.roll=v,2);
   rowSlider(b,"前轮转向位移","FRONT RACK","mm",-60,60,0.5,()=>S.rack,
     v=>{S.rack=v;SIM.dirtySweep=true;},1);
-  rowSlider(b,"单侧前束微调","TOE TRIM","mm",-15,15,0.1,()=>S[S.axis].tieTrim,
-    v=>{S[S.axis].tieTrim=v;rebuild();},2);
+  rowSchemaSlider(b,"tieTrim",["单侧前束微调","TOE TRIM","mm",-15,15,0.1,()=>S[S.axis].tieTrim,v=>{S[S.axis].tieTrim=v;rebuild();},2]);
 
   /* ═══════════════ GROUP 2: TUNING — 求解 · 弹簧 · 阻尼 · ARB · 操稳 ═══════════════ */
   groupDiv(host,"TUNING");
@@ -228,9 +239,9 @@ function buildLeft(){
   rowSlider(b,"轮跳频率","FREQ","Hz",0.05,1.5,0.01,()=>S.excF,v=>{S.excF=v;if(S.mode==="rig")S.rF=v;},2);
 
   b=sec(host,"内置弹性与阻尼元件","SPRINGS & DAMPERS",false);
-  rowSlider(b,"主弹簧刚度","SPRING RATE","N/mm",40,300,5,()=>S[S.axis].kS,v=>{S[S.axis].kS=v;refreshDerived(false);},0);
-  rowSlider(b,"压缩阻尼系数","BUMP DAMP","N·s/mm",1,30,0.5,()=>S[S.axis].cB,v=>S[S.axis].cB=v,1);
-  rowSlider(b,"复原阻尼系数","REB DAMP","N·s/mm",1,40,0.5,()=>S[S.axis].cR,v=>S[S.axis].cR=v,1);
+  rowSchemaSlider(b,"spring_kS",["主弹簧刚度","SPRING RATE","N/mm",15,260,5,()=>S[S.axis].kS,v=>{S[S.axis].kS=v;refreshDerived(false);},0]);
+  rowSchemaSlider(b,"damper_cB",["压缩阻尼系数","BUMP DAMP","N·s/mm",0.5,35,0.5,()=>S[S.axis].cB,v=>S[S.axis].cB=v,1]);
+  rowSchemaSlider(b,"damper_cR",["复原阻尼系数","REB DAMP","N·s/mm",0.5,40,0.5,()=>S[S.axis].cR,v=>S[S.axis].cR=v,1]);
   if(true){
     const dqChk=EH("div","chk",'<i></i><span>四象限非线表阻尼 (4Q Table)</span>');
     dqChk.style.margin="2px 10px 4px";
@@ -240,11 +251,11 @@ function buildLeft(){
     };
     UI.sync.push(()=>dqChk.classList.toggle("on",!!SIM.damperTableOn));
     b.appendChild(dqChk);
-    rowSlider(b,"压缩挡位","COMP CLICK","clk",0,11,1,()=>SIM.clickC!=null?SIM.clickC:5,v=>{SIM.clickC=Math.round(v);},0);
-    rowSlider(b,"复原挡位","REB CLICK","clk",0,11,1,()=>SIM.clickR!=null?SIM.clickR:7,v=>{SIM.clickR=Math.round(v);},0);
+    rowSchemaSlider(b,"clickC",["压缩挡位","COMP CLICK","clk",0,11,1,()=>SIM.clickC!=null?SIM.clickC:5,v=>{SIM.clickC=Math.round(v);},0]);
+    rowSchemaSlider(b,"clickR",["复原挡位","REB CLICK","clk",0,11,1,()=>SIM.clickR!=null?SIM.clickR:7,v=>{SIM.clickR=Math.round(v);},0]);
   }
-  rowSlider(b,"轮胎垂向刚度","TIRE RATE","N/mm",100,450,10,()=>S[S.axis].kT,v=>{S[S.axis].kT=v;refreshDerived(false);},0);
-  rowSlider(b,"角簧上质量","SPRUNG MASS","kg",150,700,5,()=>S[S.axis].mS,v=>{S[S.axis].mS=v;refreshDerived(false);},0);
+  rowSchemaSlider(b,"tire_kT",["轮胎垂向刚度","TIRE RATE","N/mm",100,450,10,()=>S[S.axis].kT,v=>{S[S.axis].kT=v;refreshDerived(false);},0]);
+  rowSchemaSlider(b,"corner_mS",["角簧上质量","SPRUNG MASS","kg",40,750,5,()=>S[S.axis].mS,v=>{S[S.axis].mS=v;refreshDerived(false);},0]);
   {
     const hWrap=E("div");
     hWrap.style.cssText="border-top:1px dashed rgba(148,163,184,0.22);margin-top:4px;padding-top:4px";
@@ -260,11 +271,11 @@ function buildLeft(){
       const h=ensureH(st); h.enabled=!h.enabled; refreshDerived(false);
     };
     const hSliders=E("div");
-    rowSlider(hSliders,"3rd 垂向刚度","3RD HEAVE K","N/mm",0,400,5,()=>ensureH(S[S.axis]).kS,v=>{ensureH(S[S.axis]).kS=v;refreshDerived(false);},0);
-    rowSlider(hSliders,"3rd 压缩阻尼","3RD HEAVE CB","N·s/mm",0,40,0.5,()=>ensureH(S[S.axis]).cB,v=>{ensureH(S[S.axis]).cB=v;},1);
-    rowSlider(hSliders,"3rd 复原阻尼","3RD HEAVE CR","N·s/mm",0,50,0.5,()=>ensureH(S[S.axis]).cR,v=>{ensureH(S[S.axis]).cR=v;},1);
-    rowSlider(hSliders,"3rd 杠杆比","3RD HEAVE MR","",0.4,1.6,0.02,()=>ensureH(S[S.axis]).mr,v=>{ensureH(S[S.axis]).mr=v;refreshDerived(false);},2);
-    rowSlider(hSliders,"3rd 介入间隙","3RD GAP","mm",0,25,1,()=>ensureH(S[S.axis]).gapMm||0,v=>{ensureH(S[S.axis]).gapMm=v;refreshDerived(false);},0);
+    rowSchemaSlider(hSliders,"heave3rd_kS",["3rd 垂向刚度","3RD HEAVE K","N/mm",0,400,5,()=>ensureH(S[S.axis]).kS,v=>{ensureH(S[S.axis]).kS=v;refreshDerived(false);},0]);
+    rowSchemaSlider(hSliders,"heave3rd_cB",["3rd 压缩阻尼","3RD HEAVE CB","N·s/mm",0,40,0.5,()=>ensureH(S[S.axis]).cB,v=>{ensureH(S[S.axis]).cB=v;},1]);
+    rowSchemaSlider(hSliders,"heave3rd_cR",["3rd 复原阻尼","3RD HEAVE CR","N·s/mm",0,50,0.5,()=>ensureH(S[S.axis]).cR,v=>{ensureH(S[S.axis]).cR=v;},1]);
+    rowSchemaSlider(hSliders,"heave3rd_mr",["3rd 杠杆比","3RD HEAVE MR","",0.2,1.6,0.02,()=>ensureH(S[S.axis]).mr,v=>{ensureH(S[S.axis]).mr=v;refreshDerived(false);},2]);
+    rowSchemaSlider(hSliders,"heave3rd_gapMm",["3rd 介入间隙","3RD GAP","mm",0,25,1,()=>ensureH(S[S.axis]).gapMm||0,v=>{ensureH(S[S.axis]).gapMm=v;refreshDerived(false);},0]);
     const hHint=E("div","eng-status");
     hHint.textContent="直连减振架构不支持中央第 3 元件（仅推/拉杆摇臂可用）。";
     hWrap.appendChild(hChk); hWrap.appendChild(hSliders); hWrap.appendChild(hHint);
@@ -280,11 +291,11 @@ function buildLeft(){
   }
   
   b=sec(host,"横向稳定杆 (ARB)","ANTI-ROLL BAR",true);
-  rowSlider(b,"稳定杆直径 (0=拆除)","ARB DIA","mm",0,34,0.5,()=>S[S.axis].arb.d,v=>{S[S.axis].arb.d=v;SIM.dirtySweep=true;refreshDerived(false);},1);
-  rowSlider(b,"空心壁厚 (0=实心)","ARB WALL","mm",0,8,0.5,()=>S[S.axis].arb.wall||0,v=>{S[S.axis].arb.wall=Math.min(v,Math.max(0,(S[S.axis].arb.d||0)*0.45));SIM.dirtySweep=true;refreshDerived(false);},1);
-  rowSlider(b,"稳定杆连杆位置比","ARB LINK POS","-",0.25,0.92,0.01,()=>S[S.axis].arb.t,v=>{S[S.axis].arb.t=v;SIM.dirtySweep=true;},2);
-  rowSlider(b,"稳定杆纵向偏置","ARB OFFSET Y","mm",-60,180,2,()=>S[S.axis].arb.dy,v=>{S[S.axis].arb.dy=v;SIM.dirtySweep=true;},0);
-  rowSlider(b,"稳定杆高度偏置","ARB OFFSET Z","mm",40,300,2,()=>S[S.axis].arb.dz,v=>{S[S.axis].arb.dz=v;SIM.dirtySweep=true;},0);
+  rowSchemaSlider(b,"arb_d",["稳定杆直径 (0=拆除)","ARB DIA","mm",0,45,0.5,()=>S[S.axis].arb.d,v=>{S[S.axis].arb.d=v;SIM.dirtySweep=true;refreshDerived(false);},1]);
+  rowSchemaSlider(b,"arb_wall",["空心壁厚 (0=实心)","ARB WALL","mm",0,12,0.5,()=>S[S.axis].arb.wall||0,v=>{S[S.axis].arb.wall=Math.min(v,Math.max(0,(S[S.axis].arb.d||0)*0.45));SIM.dirtySweep=true;refreshDerived(false);},1]);
+  rowSchemaSlider(b,"arb_t",["稳定杆连杆位置比","ARB LINK POS","-",0.25,0.92,0.01,()=>S[S.axis].arb.t,v=>{S[S.axis].arb.t=v;SIM.dirtySweep=true;},2]);
+  rowSchemaSlider(b,"arb_dy",["稳定杆纵向偏置","ARB OFFSET Y","mm",-60,180,2,()=>S[S.axis].arb.dy,v=>{S[S.axis].arb.dy=v;SIM.dirtySweep=true;},0]);
+  rowSchemaSlider(b,"arb_dz",["稳定杆高度偏置","ARB OFFSET Z","mm",40,300,2,()=>S[S.axis].arb.dz,v=>{S[S.axis].arb.dz=v;SIM.dirtySweep=true;},0]);
 
   {
     const bo=sec(host,"硬点运动学优化","KINEMATIC OPTIMIZER",true,"purp");
@@ -368,12 +379,12 @@ function buildLeft(){
   }
 
   b=sec(host,"准静态操稳工况输入","QUASI-STATIC",true,"amb");
-  rowSlider(b,"侧向加速度","LATERAL ACC","g",-1.8,1.8,0.05,()=>S.qs.gy,v=>{S.qs.gy=v;simulate(0.016);},2);
-  rowSlider(b,"纵向加速度","LONG ACC","g",-1.5,1.5,0.05,()=>S.qs.gx,v=>{S.qs.gx=v;simulate(0.016);},2);
-  rowSlider(b,"气动总下压力","AERO DOWNFORCE","N",0,5000,50,()=>S.qs.aeroF,v=>{S.qs.aeroF=v;simulate(0.016);},0);
-  rowSlider(b,"气动前轴分配比","AERO FRONT BIAS","-",0.2,0.8,0.01,()=>S.qs.aeroBias,v=>{S.qs.aeroBias=v;simulate(0.016);},2);
-  rowSlider(b,"整车总质量","TOTAL MASS","kg",800,2200,10,()=>S.mTotal,v=>{S.mTotal=v;refreshDerived(false);},0);
-  rowSlider(b,"簧载总质量","SPRUNG MASS","kg",700,2000,10,()=>S.mSprung,v=>{S.mSprung=v;refreshDerived(false);},0);
+  rowSchemaSlider(b,"qs_gy",["侧向加速度","LATERAL ACC","g",-1.8,1.8,0.05,()=>S.qs.gy,v=>{S.qs.gy=v;simulate(0.016);},2]);
+  rowSchemaSlider(b,"qs_gx",["纵向加速度","LONG ACC","g",-1.5,1.5,0.05,()=>S.qs.gx,v=>{S.qs.gx=v;simulate(0.016);},2]);
+  rowSchemaSlider(b,"aeroF",["气动总下压力","AERO DOWNFORCE","N",0,8000,50,()=>S.qs.aeroF,v=>{S.qs.aeroF=v;simulate(0.016);},0]);
+  rowSchemaSlider(b,"aeroBias",["气动前轴分配比","AERO FRONT BIAS","-",0.25,0.70,0.01,()=>S.qs.aeroBias,v=>{S.qs.aeroBias=v;simulate(0.016);},2]);
+  rowSchemaSlider(b,"mTotal",["整车总质量","TOTAL MASS","kg",150,2400,10,()=>S.mTotal,v=>{S.mTotal=v;refreshDerived(false);},0]);
+  rowSchemaSlider(b,"mSprung",["簧载总质量","SPRUNG MASS","kg",100,2200,10,()=>S.mSprung,v=>{S.mSprung=v;refreshDerived(false);},0]);
   {
     const aeroChk=EH("div","chk",'<i></i><span>启用赛车 Aero Map (Rake/Stall/CoP)</span>');
     aeroChk.style.margin="4px 10px";
@@ -391,11 +402,11 @@ function buildLeft(){
     UI.sync.push(()=>aeroChk.classList.toggle("on",isAeroMapOn()));
     b.appendChild(aeroChk);
   }
-  rowSlider(b,"底盘失速高度 STALL","AERO STALL","mm",0,60,2,()=>S.qs.geStallMm||0,v=>{S.qs.geStallMm=v;simulate(0.016);},0);
-  rowSlider(b,"Rake Cl 灵敏度","RAKE CL /10mm","-/10mm",-0.10,0.20,0.01,()=>S.qs.aeroRakeClPer10mm||0,v=>{S.qs.aeroRakeClPer10mm=v;simulate(0.016);},2);
-  rowSlider(b,"压心 CoP/Rake 迁移","COP RAKE","-/10mm",-0.10,0.12,0.005,()=>S.qs.aeroCopRakePer10mm||0,v=>{S.qs.aeroCopRakePer10mm=v;simulate(0.016);},3);
-  rowSlider(b,"压心 CoP/Heave 迁移","COP HEAVE","-/10mm",-0.08,0.10,0.005,()=>S.qs.aeroCopHeavePer10mm||0,v=>{S.qs.aeroCopHeavePer10mm=v;simulate(0.016);},3);
-  rowSlider(b,"诱导阻力耦合 Cd/Cl","INDUCED CD","-",0,0.40,0.02,()=>S.qs.aeroCdClGain||0,v=>{S.qs.aeroCdClGain=v;simulate(0.016);},2);
+  rowSchemaSlider(b,"geStallMm",["底盘失速高度 STALL","AERO STALL","mm",0,60,2,()=>S.qs.geStallMm||0,v=>{S.qs.geStallMm=v;simulate(0.016);},0]);
+  rowSchemaSlider(b,"aeroRakeClPer10mm",["Rake Cl 灵敏度","RAKE CL /10mm","-/10mm",-0.5,1.5,0.01,()=>S.qs.aeroRakeClPer10mm||0,v=>{S.qs.aeroRakeClPer10mm=v;simulate(0.016);},2]);
+  rowSchemaSlider(b,"aeroCopRakePer10mm",["压心 CoP/Rake 迁移","COP RAKE","-/10mm",-0.25,0.25,0.005,()=>S.qs.aeroCopRakePer10mm||0,v=>{S.qs.aeroCopRakePer10mm=v;simulate(0.016);},3]);
+  rowSchemaSlider(b,"aeroCopHeavePer10mm",["压心 CoP/Heave 迁移","COP HEAVE","-/10mm",-0.25,0.25,0.005,()=>S.qs.aeroCopHeavePer10mm||0,v=>{S.qs.aeroCopHeavePer10mm=v;simulate(0.016);},3]);
+  rowSchemaSlider(b,"aeroCdClGain",["诱导阻力耦合 Cd/Cl","INDUCED CD","-",-0.5,1.0,0.02,()=>S.qs.aeroCdClGain||0,v=>{S.qs.aeroCdClGain=v;simulate(0.016);},2]);
 
   b=sec(host,"Baseline 基准快照","BASELINE SNAPSHOT",true,"amb");
   rowBtns(b,[["快照基准线 SAVE",()=>{takeBaselineSnapshot();buildRight();},null,"hl"],
@@ -469,44 +480,89 @@ function buildLeft(){
              ["脉冲 IMPULSE",()=>runRide("impulse")],["随机 RANDOM",()=>runRide("random")]]);
   rowBtns(b,[["导出 CSV",()=>{ if(typeof RIDE_BENCH!=="undefined"&&RIDE_BENCH.last) RIDE_BENCH.download(RIDE_BENCH.last); },null,"hl"]]);
 
-  /* Phase D（2026-11-19）：三层对比。静态=评价引擎 KPI、动态=ride 台绝对量、
-     赛道=**受控定圆极限**（不是圈速——圈速被自动驾驶逐圈学习压到 0.017%，见 P29）。 */
-  b=sec(host,"三层对比 A/B","COMPARE A / B",true);
+  /* Phase D + A2：多核并发三层对比 A / B / C（静态 K&C + 动态 Ride + 受控赛道 + 参数 Diff） */
+  b=sec(host,"三层对比 A / B / C","COMPARE A / B / C",true);
   const cmpOut=E("div","eng-status"); cmpOut.id="cmpOut";
-  cmpOut.textContent="改完底盘 →「采集 A」→ 再改 →「采集 B」→「对比」。赛道层是受控定圆峰值 ay，不受逐圈学习掩盖。";
+  cmpOut.textContent="改完底盘 →「采集 A」→ 再改 →「采集 B / C」→「并发对比」。重仿真在 Web Workers 多核并发运行，不冻结主线程。";
   b.appendChild(cmpOut);
+  const cmpDiffBox=E("div","eng-status"); cmpDiffBox.id="cmpDiffBox"; cmpDiffBox.style.display="none";
+  b.appendChild(cmpDiffBox);
   const cmpTbl=E("table","hp"); cmpTbl.id="cmpTbl"; b.appendChild(cmpTbl);
-  const renderCmp=(d)=>{
+  const renderCmpMulti=(d)=>{
     cmpTbl.textContent="";
-    if(!d){ cmpOut.textContent="请先采集 A 与 B"; return; }
+    if(!d){ cmpOut.textContent="请至少采集 2 个方案（A / B / C）"; cmpDiffBox.style.display="none"; return; }
     const head=E("thead"), hr=E("tr");
-    ["层","指标","A","B","Δ%"].forEach(h=>hr.appendChild(E("th",null,h)));
+    hr.appendChild(E("th",null,"层")); hr.appendChild(E("th",null,"指标"));
+    d.labels.forEach((l,i)=>hr.appendChild(E("th",null,l+(i===0?"（基准）":""))));
+    d.labels.slice(1).forEach(l=>hr.appendChild(E("th",null,l+" Δ%")));
     head.appendChild(hr); cmpTbl.appendChild(head);
     const body=E("tbody");
     d.rows.forEach(r=>{
       const tr=E("tr");
-      [r.layer, r.name, String(r.a)+(r.unit?" "+r.unit:""), String(r.b)+(r.unit?" "+r.unit:""),
-       (r.pct===null?"—":(r.pct>0?"+":"")+r.pct.toFixed(2)+"%")].forEach(v=>tr.appendChild(E("td",null,v)));
+      tr.appendChild(E("td",null,r.layer));
+      tr.appendChild(E("td",null,r.name+(r.unit?" ("+r.unit+")":"")));
+      r.cells.forEach(c=>tr.appendChild(E("td",null,String(c.raw))));
+      r.pcts.slice(1).forEach(p=>{
+        const td=E("td",null,p===null?"—":(p>0?"+":"")+p.toFixed(2)+"%");
+        if(p!==null&&Math.abs(p)>0.1) td.className="hl";
+        tr.appendChild(td);
+      });
       body.appendChild(tr);
     });
     cmpTbl.appendChild(body);
-    const n=d.rows.filter(r=>r.pct!==null&&Math.abs(r.pct)>0.1).length;
-    cmpOut.textContent=`A=${d.A.hash}（${d.A.preset}） · B=${d.B.hash}（${d.B.preset}） · `
-      + `${d.rows.length} 项指标，其中 ${n} 项差异 >0.1%`
-      + (d.sameConfig?"　⚠ 两次采集的配置相同":"");
+    const n=d.rows.filter(r=>r.pcts.some(p=>p!==null&&Math.abs(p)>0.1)).length;
+    cmpOut.textContent=d.labels.map((l,i)=>`${l}=${d.hashes[i]}`).join(" · ")+` · ${d.rows.length} 项指标，${n} 项差异 >0.1%`;
+    if(d.paramDiffs&&d.paramDiffs.length){
+      cmpDiffBox.style.display="";
+      cmpDiffBox.textContent="参数差异：" + d.paramDiffs.map(pd=>`[${pd.targetLabel} vs ${pd.baseLabel}] ${pd.summary}`).join(" | ");
+    } else {
+      cmpDiffBox.style.display="none";
+    }
+  };
+  const captureSlotAction=(slot)=>{
+    if(typeof COMPARE==="undefined"){cmpOut.textContent="COMPARE 未加载";return;}
+    if(typeof COMPARE.captureAsync==="function"&&typeof LABSUS_WORKERS!=="undefined"){
+      cmpOut.textContent=`正在后台并发采集方案 ${slot}…`;
+      COMPARE.captureAsync(slot).then(r=>{
+        cmpOut.textContent=`已采集 ${slot}：${r.hash}（${r.preset}）`;
+      }).catch(e=>{
+        cmpOut.textContent=`采集 ${slot} 失败：`+(e&&e.message?e.message:e);
+      });
+      return;
+    }
+    const r=COMPARE.capture(slot);
+    cmpOut.textContent=`已采集 ${slot}：${r.hash}（${r.preset}）`;
   };
   rowBtns(b,[
-    ["采集 A",()=>{ if(typeof COMPARE==="undefined"){cmpOut.textContent="COMPARE 未加载";return;}
-      const r=COMPARE.capture("A"); cmpOut.textContent="已采集 A："+r.hash+"（"+r.preset+"）"; }],
-    ["采集 B",()=>{ if(typeof COMPARE==="undefined"){cmpOut.textContent="COMPARE 未加载";return;}
-      const r=COMPARE.capture("B"); cmpOut.textContent="已采集 B："+r.hash+"（"+r.preset+"）"; }],
-    ["对比",()=>{ if(typeof COMPARE==="undefined"){cmpOut.textContent="COMPARE 未加载";return;}
-      renderCmp(COMPARE.diff()); }]
+    ["采集 A",()=>captureSlotAction("A")],
+    ["采集 B",()=>captureSlotAction("B")],
+    ["采集 C",()=>captureSlotAction("C")],
+    ["并发对比",()=>{
+      if(typeof COMPARE==="undefined"){cmpOut.textContent="COMPARE 未加载";return;}
+      const active=["A","B","C"].filter(k=>COMPARE.slots&&COMPARE.slots[k]);
+      if(active.length<2){cmpOut.textContent="请先至少采集 2 个方案（A/B/C）";return;}
+      if(typeof COMPARE.compareMultiAsync==="function"){
+        cmpOut.textContent=`正在通过多核 Worker 并发对比 ${active.join(" / ")}…`;
+        COMPARE.compareMultiAsync(active,{includeCapability:false}).then(res=>{
+          if(!res||!res.diff){cmpOut.textContent="对比数据为空";return;}
+          renderCmpMulti(Object.assign({},res.diff,{paramDiffs:res.paramDiffs}));
+          if(res.backend) cmpOut.textContent+=` (${res.backend})`;
+        }).catch(e=>{
+          const d=COMPARE.diffSlots?COMPARE.diffSlots(active):null;
+          renderCmpMulti(d);
+        });
+      } else {
+        const d=COMPARE.diffSlots?COMPARE.diffSlots(active):null;
+        renderCmpMulti(d);
+      }
+    }]
   ]);
   rowBtns(b,[["导出对比 CSV",()=>{
     if(typeof COMPARE==="undefined") return;
-    const d=COMPARE.diff(); if(!d){ cmpOut.textContent="请先采集 A 与 B"; return; }
-    const blob=new Blob([COMPARE.toCsv(d)],{type:"text/csv;charset=utf-8"});
+    const d=(COMPARE.diffSlots?COMPARE.diffSlots(["A","B","C"]):null)||COMPARE.diff();
+    if(!d){ cmpOut.textContent="请先至少采集 2 个方案"; return; }
+    const csv=(typeof COMPARE.toCsvMulti==="function"&&d.labels)?COMPARE.toCsvMulti(d):COMPARE.toCsv(COMPARE.diff());
+    const blob=new Blob([csv],{type:"text/csv;charset=utf-8"});
     const a2=document.createElement("a");
     a2.href=URL.createObjectURL(blob); a2.download="compare_"+Date.now()+".csv"; a2.click();
     setTimeout(()=>URL.revokeObjectURL(a2.href),1000);
@@ -564,12 +620,26 @@ function buildLeft(){
       setupListLoad();
       const list=SETUPS.list.slice(0,6);           // 最多 6 列，再多表就糊了
       if(list.length<2){ schOut.textContent="方案库至少要有 2 套方案"; return; }
-      schOut.textContent="正在采集 "+list.length+" 套方案（每套跑三层台）…";
-      setTimeout(()=>{
-        const recs=[];
-        for(const r of list) recs.push(COMPARE.captureScheme(r, r.name));
-        renderMulti(COMPARE.diffMulti(recs));
-      },10);
+      if(typeof COMPARE.compareMultiAsync==="function"){
+        schOut.textContent="正在多核并发对比 "+list.length+" 套方案（每套跑三层台）…";
+        COMPARE.compareMultiAsync(list,{includeCapability:false}).then(res=>{
+          renderMulti(res&&res.diff?res.diff:null);
+          if(res&&res.paramDiffs&&res.paramDiffs.length){
+            schOut.textContent+=" | 参数差异："+res.paramDiffs.map(pd=>`[${pd.targetLabel}] ${pd.summary}`).join("；");
+          }
+        }).catch(()=>{
+          const recs=[];
+          for(const r of list) recs.push(COMPARE.captureScheme(r, r.name));
+          renderMulti(COMPARE.diffMulti(recs));
+        });
+      } else {
+        schOut.textContent="正在采集 "+list.length+" 套方案（每套跑三层台）…";
+        setTimeout(()=>{
+          const recs=[];
+          for(const r of list) recs.push(COMPARE.captureScheme(r, r.name));
+          renderMulti(COMPARE.diffMulti(recs));
+        },10);
+      }
     }]
   ]);
   rowBtns(b,[["导出多方案 CSV",()=>{
@@ -893,3 +963,4 @@ function buildRight(){
   secBadges(host);
 }
 
+if (typeof globalThis !== "undefined" && this !== globalThis) Object.assign(globalThis, { /* @esm-globals */ PICK, UI, E, EH, groupDiv, sec, rowSlider, rowSchemaSlider, rowBtns, chkList, KPI_HINTS, ro, setRO, buildVehiclePresetSection, buildLeft, secBadges, buildRight });

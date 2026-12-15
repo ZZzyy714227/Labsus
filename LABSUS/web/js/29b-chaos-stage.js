@@ -6,7 +6,7 @@
  * 完整赛事闭环与立体赛道体验：
  *   1. 单圈排位赛（Qualifying 1圈独立计时排定发车位，可一键跳过随机顺位）
  *   2. F1 五盏红灯依次点亮 → 随机延迟熄灭动态弹射发车 (Lights Out)
- *   3. 左右分叉 + 上下高低立交分叉 + 360° 垂直大回环 3D 渲染与真 15-DOF 物理响应
+ *   3. 2.00km 单一魔鬼赛道：FSC 6桩11m绕桩 + 移动障碍闸门/干扰车 + 360° 垂直大回环
  *   4. 头车（P1）禁用氮气 + 后车（P2~P6）AI 尾流充能并自主战略喷射氮气加速
  *   5. 正式完赛自动收官结算 + 赛后详细遥测、双车对比与 3 张 Canvas 可视化对比图表
  * ============================================================================ */
@@ -133,12 +133,12 @@ function _chaosMatMul3(A, B) {
   ];
 }
 
-function _chaosSpawnCarObj(livId, idx, path, startPt, startS, startD, startSpeed) {
+function _chaosPrepareCarConfig(livId, defaultLaneD) {
   const slotOverride = (CHAOS_STAGE.vehType === "custom" && CHAOS_STAGE.customRoster)
     ? CHAOS_STAGE.customRoster[livId] : null;
   const cfgPack = (typeof LIVERY_MODES !== "undefined" && LIVERY_MODES.buildVehicleConfig)
     ? LIVERY_MODES.buildVehicleConfig(CHAOS_STAGE.vehType, livId, slotOverride)
-    : { S: JSON.parse(JSON.stringify(VEHICLE_PRESETS[(slotOverride && slotOverride.vehType) || CHAOS_STAGE.vehType] || VEHICLE_PRESETS.formula)), profile: { id: livId, name: livId, shortTag: livId, hex: "#58a6ff", lanePref: startD } };
+    : { S: JSON.parse(JSON.stringify(VEHICLE_PRESETS[(slotOverride && slotOverride.vehType) || CHAOS_STAGE.vehType] || VEHICLE_PRESETS.formula)), profile: { id: livId, name: livId, shortTag: livId, hex: "#58a6ff", lanePref: defaultLaneD } };
   const S_cfg = cfgPack.S;
   const actualVehType = cfgPack.actualVehType || S_cfg.vehicleType || CHAOS_STAGE.vehType;
   S_cfg.launchActive = true;
@@ -148,6 +148,12 @@ function _chaosSpawnCarObj(livId, idx, path, startPt, startS, startD, startSpeed
   if (!S_cfg.launchMode && typeof VEHICLE_CLASSES !== "undefined") {
     S_cfg.launchMode = VEHICLE_CLASSES.getMeta(actualVehType).launchMode;
   }
+  return { livId, slotOverride, cfgPack, S_cfg, actualVehType };
+}
+
+function _chaosSpawnCarObj(livId, idx, path, startPt, startS, startD, startSpeed) {
+  const prep = _chaosPrepareCarConfig(livId, startD);
+  const cfgPack = prep.cfgPack, S_cfg = prep.S_cfg, actualVehType = prep.actualVehType;
   const eng = new VehicleDynamics15DOF(S_cfg, (typeof SIM !== "undefined" ? SIM : {}), 4.0);
   const startX = startPt.x + startPt.nx * startD;
   const startY = startPt.y + startPt.ny * startD;
@@ -164,7 +170,7 @@ function _chaosSpawnCarObj(livId, idx, path, startPt, startS, startD, startSpeed
   pilot.setPath(carPath);
   pilot.eng = eng;
   pilot.active = true;
-  pilot.kLat = 2.6;
+  pilot.kLat = 2.9;
   pilot._hintObj = { idx };
   pilot.laneOffsetM = startD;
   pilot.branchPref = null;
@@ -223,10 +229,13 @@ function _chaosSpawnCarObj(livId, idx, path, startPt, startS, startD, startSpeed
     loopCount: 0,
     peakWorldZM: 0,
     lastWorldZ: 0,
-    splitChoices: {},
-    splitHistory: {},
-    activeBranch: null,
-    currentBranchLabel: "主道",
+    coneHits: 0,
+    conePenaltySec: 0,
+    obstacleHits: 0,
+    obsCooldown: 0,
+    slalomPhase: 1,
+    slalomPhaseLockUntil: -1,
+    currentBranchLabel: "主干赛道",
     bestLap: null,
     lastLap: null,
     lapStartT: 0,
@@ -240,21 +249,6 @@ function _chaosSpawnCarObj(livId, idx, path, startPt, startS, startD, startSpeed
     trace: [],
     _lastTraceT: -1
   };
-}
-
-function _chaosPickBranchForCar(car, sz, carsAheadOnBranch, isQual) {
-  // Archetype affinities + tactical undercut against crowded rivals!
-  const preferA = (car.id === "pearl" || car.id === "red");
-  if (isQual) return preferA ? "A" : "B";
-  const cA = carsAheadOnBranch.A || 0;
-  const cB = carsAheadOnBranch.B || 0;
-  if (preferA) {
-    if (cA > cB + 1 && Math.random() < 0.55) return "B";
-    return "A";
-  }
-  if (cB > cA + 1 && Math.random() < 0.55) return "A";
-  if (car.id === "green") return (Math.random() < 0.5 ? "A" : "B");
-  return "B";
 }
 
 function _chaosInitQualifying() {
@@ -341,6 +335,7 @@ function chaosStartQualifying() {
   CHAOS_STAGE.lightsLit = 0;
   _chaosHideResults();
   CHAOS_STAGE.path = new ChaosTrackPath(CHAOS_STAGE.trackId, CHAOS_STAGE.mu);
+  if (typeof CHAOS_STAGE.path.resetCones === "function") CHAOS_STAGE.path.resetCones();
   CHAOS_STAGE.cars = _chaosInitQualifying();
   if (!CHAOS_STAGE.headless && typeof buildScenePRO === "function") {
     try { CHAOS_STAGE.cachedScene = buildScenePRO(); } catch (e) {}
@@ -364,6 +359,7 @@ function chaosStartGridLaunch(opts = {}) {
   CHAOS_STAGE.lightsHoldT = randHold;
   _chaosHideResults();
   if (!CHAOS_STAGE.path) CHAOS_STAGE.path = new ChaosTrackPath(CHAOS_STAGE.trackId, CHAOS_STAGE.mu);
+  if (typeof CHAOS_STAGE.path.resetCones === "function") CHAOS_STAGE.path.resetCones();
 
   let order;
   if (opts && Array.isArray(opts.order) && opts.order.length >= 2) {
@@ -385,6 +381,77 @@ function chaosStartGridLaunch(opts = {}) {
   CHAOS_STAGE.bannerMsg = (opts && opts.banner) || (opts && opts.order ? "🔴 五盏红灯依次点亮，准备排位正赛发车！" : "🎲 已跳过排位随机排定发车位 · 🔴 五灯准备起步！");
   CHAOS_STAGE.bannerUntil = (typeof performance !== "undefined" ? performance.now() : 0) + 3200;
   if (!CHAOS_STAGE.headless) syncChaosUI();
+}
+
+let _chaosPrepToken = 0;
+
+/**
+ * Pre-measure active cars' `CAR_CAPABILITY` envelopes concurrently via `LABSUS_WORKERS`
+ * and populate `path._profileCache` so subsequent spawn completes without blocking UI.
+ */
+async function chaosWarmCapabilities(order, path) {
+  if (!path || typeof path.forCar !== "function") return 0;
+  const pool = (typeof LABSUS_WORKERS !== "undefined" && LABSUS_WORKERS) ? LABSUS_WORKERS : null;
+  if (!pool || typeof pool.measureCapabilitiesParallel !== "function") return 0;
+  const gS = (typeof S !== "undefined" && S) ? S : null;
+  const activeOrder = Array.isArray(order) && order.length ? order : _chaosActiveOrder();
+  const uncached = [];
+  for (const livId of activeOrder) {
+    const prep = _chaosPrepareCarConfig(livId, 0);
+    const cfg = prep.S_cfg;
+    if ((gS && gS.carEnvelope === false) || cfg.carEnvelope === false) continue;
+    let cKey = "";
+    try {
+      cKey = (typeof CAR_CAPABILITY !== "undefined" && typeof CAR_CAPABILITY._cfgKey === "function")
+        ? (CAR_CAPABILITY._cfgKey(cfg) + "|car") : "";
+    } catch (e) { cKey = ""; }
+    if (cKey && path._profileCache && path._profileCache.has(cKey)) continue;
+    uncached.push(cfg);
+  }
+  if (!uncached.length) return 0;
+  const results = await pool.measureCapabilitiesParallel(uncached, { quick: true });
+  for (let i = 0; i < uncached.length; i++) {
+    const item = results && results[i];
+    if (item && item.cap) path.forCar(uncached[i], { cap: item.cap });
+  }
+  return uncached.length;
+}
+
+async function chaosStartQualifyingParallel() {
+  const token = ++_chaosPrepToken;
+  if (CHAOS_STAGE.headless || typeof LABSUS_WORKERS === "undefined" || !LABSUS_WORKERS) {
+    chaosStartQualifying();
+    return;
+  }
+  CHAOS_STAGE.playing = false;
+  CHAOS_STAGE.phase = "qualifying";
+  CHAOS_STAGE.path = new ChaosTrackPath(CHAOS_STAGE.trackId, CHAOS_STAGE.mu);
+  CHAOS_STAGE.bannerMsg = "⚡ 多核 Web Workers 并行标定 6 车极限能力包络...";
+  CHAOS_STAGE.bannerUntil = (typeof performance !== "undefined" ? performance.now() : 0) + 6000;
+  syncChaosUI();
+  try {
+    await chaosWarmCapabilities(_chaosActiveOrder(), CHAOS_STAGE.path);
+  } catch (e) { /* fall through to sync fallback */ }
+  if (token !== _chaosPrepToken || !CHAOS_STAGE.active) return;
+  chaosStartQualifying();
+}
+
+async function chaosStartGridLaunchParallel(opts = {}) {
+  const token = ++_chaosPrepToken;
+  if (CHAOS_STAGE.headless || typeof LABSUS_WORKERS === "undefined" || !LABSUS_WORKERS) {
+    chaosStartGridLaunch(opts);
+    return;
+  }
+  CHAOS_STAGE.playing = false;
+  if (!CHAOS_STAGE.path) CHAOS_STAGE.path = new ChaosTrackPath(CHAOS_STAGE.trackId, CHAOS_STAGE.mu);
+  CHAOS_STAGE.bannerMsg = "⚡ 多核 Web Workers 并行标定 6 车极限能力包络...";
+  CHAOS_STAGE.bannerUntil = (typeof performance !== "undefined" ? performance.now() : 0) + 6000;
+  syncChaosUI();
+  try {
+    await chaosWarmCapabilities(_chaosActiveOrder(opts && opts.order), CHAOS_STAGE.path);
+  } catch (e) { /* fall through to sync fallback */ }
+  if (token !== _chaosPrepToken || !CHAOS_STAGE.active) return;
+  chaosStartGridLaunch(opts);
 }
 
 function chaosBuildRace() {
@@ -476,11 +543,11 @@ function _chaosFinalizeRace() {
       c.finishedRace = true;
     }
   }
-  const ranked = CHAOS_STAGE.cars.slice().sort((a, b) => a.finishTime - b.finishTime);
+  const ranked = CHAOS_STAGE.cars.slice().sort((a, b) => _chaosEffectiveFinishTime(a) - _chaosEffectiveFinishTime(b));
   for (let r = 0; r < ranked.length; r++) ranked[r].rank = r + 1;
   CHAOS_STAGE.phase = "finished";
   CHAOS_STAGE.playing = false;
-  CHAOS_STAGE.bannerMsg = `🏁 比赛正式结束！冠军: ${ranked[0].name.split(" · ")[0]} (${ranked[0].finishTime.toFixed(2)}s)`;
+  CHAOS_STAGE.bannerMsg = `🏁 比赛正式结束！冠军: ${ranked[0].name.split(" · ")[0]} (${_chaosEffectiveFinishTime(ranked[0]).toFixed(2)}s)`;
   CHAOS_STAGE.bannerUntil = (typeof performance !== "undefined" ? performance.now() : 0) + 6000;
   if (!CHAOS_STAGE.headless && typeof LABSUS_AUDIO !== "undefined") {
     LABSUS_AUDIO.silence();
@@ -489,6 +556,131 @@ function _chaosFinalizeRace() {
   if (!CHAOS_STAGE.headless) {
     syncChaosUI();
     openChaosResultsOverlay();
+  }
+}
+
+function _chaosEffectiveFinishTime(car) {
+  return (car && typeof car.finishTime === "number" ? car.finishTime : 0) + ((car && car.conePenaltySec) || 0);
+}
+
+function _chaosUpdateSlalomAndZone(car, cars, carIdx, path, sdNow, L) {
+  let activeSlalomZone = null;
+  let approachingSlalom = false;
+  if (path.slalomZones && path.slalomZones.length) {
+    for (let si = 0; si < path.slalomZones.length; si++) {
+      const sz = path.slalomZones[si];
+      const sStart = (typeof sz.sWeave0 === "number") ? sz.sWeave0 : sz.sGateIn;
+      const sEnd = (typeof sz.sWeave1 === "number") ? sz.sWeave1 : sz.sGateOut;
+      let dsToStart = sStart - car.s;
+      if (dsToStart < -L * 0.5) dsToStart += L;
+      if (dsToStart > L * 0.5) dsToStart -= L;
+      if (dsToStart >= 0 && dsToStart <= 40.0) {
+        approachingSlalom = true;
+        if (CHAOS_STAGE.simTime > (car.slalomPhaseLockUntil || -1)) {
+          let posCount = 0, negCount = 0;
+          for (let j = 0; j < cars.length; j++) {
+            if (carIdx === j) continue;
+            const o = cars[j];
+            if (o.qualState === "waiting" || o.qualState === "done") continue;
+            let oDs = o.s - car.s;
+            if (oDs < -L * 0.5) oDs += L;
+            if (oDs > 0 && oDs < 26.0) {
+              if ((o.slalomPhase || 1) > 0) posCount++; else negCount++;
+            }
+          }
+          car.slalomPhase = (posCount > negCount) ? -1 : 1;
+          car.slalomPhaseLockUntil = CHAOS_STAGE.simTime + 8.0;
+        }
+      }
+      if (car.s >= sStart - 4.0 && car.s <= sEnd + 4.0) {
+        activeSlalomZone = sz;
+        break;
+      }
+    }
+  }
+  let zoneLabel = "主干赛道";
+  if (car.inLoop) zoneLabel = "360°环道";
+  else if (activeSlalomZone) zoneLabel = "FSC绕桩区";
+  else if (sdNow.pt && sdNow.pt.isSplitWetZone) zoneLabel = "Split-μ陷阱";
+  else if (sdNow.pt && sdNow.pt.isRampZone) zoneLabel = "直道飞坡";
+  else if (sdNow.pt && (sdNow.pt.isWashboardZone || sdNow.pt.isMogulZone)) zoneLabel = "越野颠簸";
+  car.currentBranchLabel = zoneLabel;
+  car.pilot.branchPref = car.slalomPhase || 1;
+  return { activeSlalomZone, approachingSlalom, zoneLabel };
+}
+
+function _chaosHandleCarHazards(car, path, obsStates, rInfo, airAlt, dt) {
+  car.obsCooldown = Math.max(0, (car.obsCooldown || 0) - dt);
+  if (car.inLoop) return;
+  const st = car.eng.state;
+  const carW = ((car.P_cfg && car.P_cfg.track_f) ? car.P_cfg.track_f : 1.24) + 0.22;
+  const carL = ((car.P_cfg && car.P_cfg.a && car.P_cfg.b) ? (car.P_cfg.a + car.P_cfg.b) : 1.58) + 0.96;
+
+  // 1. FSC Slalom & Boundary Cone OBB knockdown physics
+  if (airAlt < 0.45 && path.checkConeCollisions) {
+    const hits = path.checkConeCollisions(st.X, st.Y, st.psi, carW, carL);
+    if (hits && hits.length) {
+      const cPsi = Math.cos(st.psi), sPsi = Math.sin(st.psi);
+      for (let h = 0; h < hits.length; h++) {
+        const hc = hits[h];
+        car.coneHits = (car.coneHits || 0) + 1;
+        car.conePenaltySec = (car.conePenaltySec || 0) + (hc.color === "slalom" ? 2.0 : 1.0);
+        const lx = (hc.x - st.X) * cPsi + (hc.y - st.Y) * sPsi;
+        st.u = Math.max(3.5, st.u * 0.84);
+        st.r += (lx >= 0 ? -1 : 1) * 0.28;
+        _chaosEmitSparks(hc.x, hc.y, hc.z || 0.2, 4, "#fb923c");
+        if (!CHAOS_STAGE.headless && car.isPlayer && typeof LABSUS_AUDIO !== "undefined" && typeof LABSUS_AUDIO.playCollision === "function") {
+          LABSUS_AUDIO.playCollision(0.32, 0);
+        }
+      }
+    }
+  }
+
+  // 2. Moving obstacle elastic pushback collision + momentum loss (recoverable, never stalls)
+  if (!obsStates || !obsStates.length) return;
+  const carHW = carW * 0.5;
+  const carHL = carL * 0.5;
+  for (let o = 0; o < obsStates.length; o++) {
+    const ob = obsStates[o];
+    if (airAlt >= (ob.heightM || 1.15)) continue;
+    const dx = st.X - ob.x;
+    const dy = st.Y - ob.y;
+    const maxR = ob.halfL + ob.halfW + 3.0;
+    if (Math.abs(dx) > maxR || Math.abs(dy) > maxR) continue;
+    const localLat = dx * ob.nx + dy * ob.ny;
+    const localLon = -dx * ob.ny + dy * ob.nx;
+    const limW = ob.halfW + carHW;
+    const limL = ob.halfL + carHL;
+    if (Math.abs(localLat) >= limW || Math.abs(localLon) >= limL) continue;
+
+    const penLat = limW - Math.abs(localLat);
+    const penLon = limL - Math.abs(localLon);
+    const sLat = localLat >= 0 ? 1 : -1;
+    const sLon = localLon >= 0 ? 1 : -1;
+    if (penLat <= penLon) {
+      const push = (penLat + 0.08) * sLat;
+      st.X += ob.nx * push;
+      st.Y += ob.ny * push;
+      st.v *= 0.45;
+    } else {
+      const push = (penLon + 0.10) * sLon;
+      st.X += (-ob.ny) * push;
+      st.Y += ob.nx * push;
+    }
+    if (car.obsCooldown <= 0) {
+      car.obstacleHits = (car.obstacleHits || 0) + 1;
+      car.obsCooldown = 0.90;
+      st.u = Math.max(3.8, st.u * 0.62);
+      st.r += sLat * 0.85;
+      _chaosEmitSparks(st.X, st.Y, rInfo.z_road || 0.05, 8, "#facc15");
+      if (!CHAOS_STAGE.headless && car.isPlayer) {
+        if (typeof LABSUS_AUDIO !== "undefined" && typeof LABSUS_AUDIO.playCollision === "function") {
+          LABSUS_AUDIO.playCollision(0.75, 0);
+        }
+        CHAOS_STAGE.bannerMsg = `🧱 ${car.name.split(" · ")[0]} 碰撞 ${ob.label || "移动障碍"}！车速损失！`;
+        CHAOS_STAGE.bannerUntil = (typeof performance !== "undefined" ? performance.now() : 0) + 2000;
+      }
+    }
   }
 }
 
@@ -560,6 +752,7 @@ function chaosStepSimulation(dt) {
   }
 
   const isQual = (CHAOS_STAGE.phase === "qualifying");
+  const obsStates = path.getObstacleStates ? path.getObstacleStates(CHAOS_STAGE.simTime) : [];
 
   // ── STEP ALL 6 CARS (15-DOF Closed-Loop) ───────────────────────────────
   for (let i = 0; i < cars.length; i++) {
@@ -587,7 +780,8 @@ function chaosStepSimulation(dt) {
           u: 6.0, v: 0, w: 0, p: 0, q: 0, r: 0
         });
         car.pilot._hintObj.idx = relIdx;
-        car.pilot.setPath(path);
+        car.pilot.setPath(car.path || path);
+        car.pilot.laneOffsetM = 0.0;
         car.s = relPt.s; car.d = 0.0;
         car.crossedStart = false;
         car.qualDist = 0;
@@ -603,73 +797,41 @@ function chaosStepSimulation(dt) {
       }
     }
 
-    // 1. Pre-decide Split Branch ONCE early (55m..12m before mouth) — NEVER oscillate near fork!
-    let activeBranch = null;
-    let approachingMouth = false;
-    let activeBranchLabel = car.inLoop ? "360°环道" : "主干赛道";
-    if (path.splitZones && path.splitZones.length) {
-      for (let si = 0; si < path.splitZones.length; si++) {
-        const sz = path.splitZones[si];
-        let dsToStart = sz.s0 - car.s;
-        if (dsToStart < -L * 0.5) dsToStart += L;
-        if (dsToStart > L * 0.5) dsToStart -= L;
-        if (dsToStart <= 42.0 && dsToStart > 0) approachingMouth = true;
+    // 1. FSC Slalom Alternating Phase & Active Segment Telemetry Label
+    const sdNow = path.worldToTrackSD(st.X, st.Y, car.pilot._hintObj.idx);
+    const slalomInfo = _chaosUpdateSlalomAndZone(car, cars, i, path, sdNow, L);
 
-        if ((dsToStart <= 55.0 && dsToStart >= 0.0) || (car.s >= sz.s0 && car.s <= sz.s1)) {
-          if (!car.splitChoices[sz.id + "_locked"]) {
-            const counts = { A: 0, B: 0 };
-            for (let j = 0; j < cars.length; j++) {
-              if (i === j) continue;
-              if (cars[j].qualState === "waiting" || cars[j].qualState === "done") continue;
-              let oDs = cars[j].s - car.s;
-              if (oDs < 0) oDs += L;
-              if (oDs > 0 && oDs < 32.0 && cars[j].splitChoices[sz.id]) {
-                counts[cars[j].splitChoices[sz.id]] = (counts[cars[j].splitChoices[sz.id]] || 0) + 1;
-              }
-            }
-            const pick = _chaosPickBranchForCar(car, sz, counts, isQual);
-            car.splitChoices[sz.id] = pick;
-            car.splitChoices[sz.id + "_locked"] = true;
-            car.splitHistory[sz.id] = sz[pick].name;
-          }
-          if (car.s >= sz.s0 && car.s <= sz.s1) {
-            activeBranch = car.splitChoices[sz.id];
-            activeBranchLabel = sz[activeBranch].name;
-          }
-          break;
-        } else if (car.s > sz.s1 + 20.0 && car.s < sz.s1 + 55.0) {
-          delete car.splitChoices[sz.id + "_locked"];
-        }
-      }
-    }
-    car.activeBranch = activeBranch;
-    car.currentBranchLabel = activeBranchLabel;
-    car.pilot.branchPref = activeBranch;
-
-    // 2. Overtaking Lane & Slipstream Draft (smoothly center toward fork mouth 42m ahead!)
-    let desiredLane = (activeBranch || approachingMouth) ? 0.0 : car.baseLane;
+    // 2. Overtaking Lane, Slipstream Draft & TTC Rival Table (optimal zero-offset line during solo Qualifying & slalom)
+    const inSlalomZone = !!(slalomInfo.activeSlalomZone || slalomInfo.approachingSlalom);
+    let desiredLane = (isQual || inSlalomZone) ? 0.0 : car.baseLane;
     let draftFound = false;
     let closeRivalAhead = false;
-    if (!isQual && !activeBranch && !approachingMouth) {
+    const rivals = [];
+    if (!isQual) {
       for (let j = 0; j < cars.length; j++) {
         if (i === j) continue;
         const other = cars[j];
+        if (other.inLoop) continue;
         let ds = other.s - car.s;
         if (ds < -L * 0.5) ds += L;
         if (ds > L * 0.5) ds -= L;
-        if (ds > 2.2 && ds < 22.0) {
+        if (ds > 1.0 && ds < 34.0) {
+          rivals.push({ ds, d: other.d, u: other.eng.state.u, halfW: 0.92 });
+        }
+        if (!inSlalomZone && ds > 2.2 && ds < 22.0) {
           const dd = other.d - car.d;
           if (Math.abs(dd) < 1.85) {
             if (ds < 16.0) draftFound = true;
             closeRivalAhead = true;
             if (other.eng.state.u < st.u + 2.8) {
-              desiredLane = (other.d >= 0) ? Math.max(-3.1, other.d - 2.7) : Math.min(3.1, other.d + 2.7);
+              desiredLane = (other.d >= 0) ? Math.max(-2.6, other.d - 2.4) : Math.min(2.6, other.d + 2.4);
             }
           }
         }
       }
     }
-    car.pilot.laneOffsetM += (desiredLane - car.pilot.laneOffsetM) * Math.min(1.0, dt * 3.0);
+    const laneSlew = inSlalomZone ? 6.0 : 3.0;
+    car.pilot.laneOffsetM += (desiredLane - car.pilot.laneOffsetM) * Math.min(1.0, dt * laneSlew);
     car.drafting = draftFound;
 
     let ctrl = { steer: 0, throttle: 0, brake: 0, draftCdScale: draftFound ? 0.85 : 1.0, boostMult: 1.0 };
@@ -682,26 +844,26 @@ function chaosStepSimulation(dt) {
       if (CHAOS_STAGE.keys.s || CHAOS_STAGE.keys.space) ctrl.brake = 1.0;
     } else {
       car.pilot.active = true;
-      const dCtrl = car.pilot.drive(st, dt);
+      const dCtrl = car.pilot.drive(st, dt, { simTime: CHAOS_STAGE.simTime, rivals });
       ctrl.steer = dCtrl.steer;
       ctrl.throttle = dCtrl.throttle;
       ctrl.brake = dCtrl.brake;
     }
 
     // 3. Nitro Rules: P1 Leader NEVER allowed to boost! P2~P6 AI autonomously bursts & player can boost!
-    const sdNow = path.worldToTrackSD(st.X, st.Y, car.pilot._hintObj.idx);
     const absCurv = Math.abs((sdNow.pt && (sdNow.pt.refCurvature || sdNow.pt.curvature)) || 0);
     const betaAbs = (st.u > 4.0) ? Math.abs(Math.atan2(st.v || 0, st.u) * 180 / Math.PI) : 0;
     const isLeader = (!isQual && car.rank === 1);
     const inRampOrLoopRun = !!(sdNow.pt && (sdNow.pt.isRampZone || sdNow.pt.isLoopZone || (sdNow.pt.loopRef !== null)));
+    const inSlalomOrAvoid = !!(inSlalomZone || (car.pilot._avoidDistS < 34.0) || Math.abs(car.pilot._avoidDelta || 0) > 0.65);
 
     let wantBoost = false;
     if (!isQual && !isLeader && CHAOS_STAGE.nitroEnabled) {
       if (car.isPlayer && isManual) {
         wantBoost = CHAOS_STAGE.keys.boost;
       } else {
-        // Autonomous AI Nitro strategy for P2..P6 with hysteresis latch
-        const cleanAttack = (!car.wasAirborne && ctrl.brake < 0.12 && ctrl.throttle > 0.72 && Math.abs(ctrl.steer) < 7.5 && betaAbs < 9.5);
+        // Autonomous AI Nitro strategy for P2..P6 with hysteresis latch (never fires inside slalom or obstacle pinch)
+        const cleanAttack = (!car.wasAirborne && !inSlalomOrAvoid && ctrl.brake < 0.12 && ctrl.throttle > 0.72 && Math.abs(ctrl.steer) < 7.5 && betaAbs < 9.5);
         if (!cleanAttack || car.nitro < 8.0) {
           car.aiBoostLatch = false;
         } else if (car.nitro >= 28.0 && (inRampOrLoopRun || absCurv < 0.025 || draftFound || closeRivalAhead || (car.isPlayer && CHAOS_STAGE.keys.boost))) {
@@ -750,7 +912,6 @@ function chaosStepSimulation(dt) {
     car.eng.step(ctrl, {
       grade: loopEnv ? loopEnv.grade : 0,
       normalG: loopEnv ? loopEnv.normalG : undefined,
-      branchPref: activeBranch,
       path,
       mu: CHAOS_STAGE.mu,
       bumpNoise: 0
@@ -765,7 +926,7 @@ function chaosStepSimulation(dt) {
     car.lastTel = car.eng.telemetry || {};
 
     // Compute world 3D height for telemetry charts & airtime tracking
-    const pos3D = path.projectTrack3D(car.s, car.d, st.Z + 0.11, activeBranch);
+    const pos3D = path.projectTrack3D(car.s, car.d, st.Z + 0.11);
     car.lastWorldZ = pos3D ? pos3D.z : (st.Z + 0.11);
     if (car.lastWorldZ > car.peakWorldZM) car.peakWorldZM = car.lastWorldZ;
 
@@ -783,7 +944,7 @@ function chaosStepSimulation(dt) {
         if (car.qualDist >= L) {
           car.qualFinished = true;
           car.qualState = "done";
-          car.qualTime = Math.max(12.0, CHAOS_STAGE.simTime - car.lapStartT);
+          car.qualTime = Math.max(12.0, CHAOS_STAGE.simTime - car.lapStartT) + (car.conePenaltySec || 0);
         }
       }
       car.progress = car.qualDist;
@@ -804,7 +965,7 @@ function chaosStepSimulation(dt) {
             car.finishTime = CHAOS_STAGE.simTime;
             if (CHAOS_STAGE.winnerFinishTime === null) {
               CHAOS_STAGE.winnerFinishTime = CHAOS_STAGE.simTime;
-              CHAOS_STAGE.bannerMsg = `🏁 ${car.name.split(" · ")[0]} 率先冲线！用时 ${car.finishTime.toFixed(2)}s`;
+              CHAOS_STAGE.bannerMsg = `🏁 ${car.name.split(" · ")[0]} 率先冲线！用时 ${_chaosEffectiveFinishTime(car).toFixed(2)}s`;
               CHAOS_STAGE.bannerUntil = (typeof performance !== "undefined" ? performance.now() : 0) + 3600;
             }
           }
@@ -813,12 +974,14 @@ function chaosStepSimulation(dt) {
       car.progress = car.crossedStart ? ((car.lap - 1) * L + car.s) : (car.s - L);
     }
 
-    // 5. Airborne / Bottom-Out / Wall Guardrail / Wheel Spin & Telemetry Sampling
+    // 5. Airborne / Bottom-Out / Cones / Moving Obstacles / Wall Guardrail & Telemetry Sampling
     const fz = car.lastTel.Fz || {};
     const fzTot = Math.max(0, fz.FL || 0) + Math.max(0, fz.FR || 0) + Math.max(0, fz.RL || 0) + Math.max(0, fz.RR || 0);
     const isAir = !car.inLoop && (fzTot < 0.08 * (car.eng.m * 9.81) || ((car.lastTel.airborneWheels || 0) >= 3));
-    const rInfo = path.getRoadElevation(st.X, st.Y, activeBranch);
+    const rInfo = path.getRoadElevation(st.X, st.Y);
     const airAlt = car.inLoop ? 0 : Math.max(0, (st.Z + 0.11) - (rInfo.z_road || 0));
+
+    _chaosHandleCarHazards(car, path, obsStates, rInfo, airAlt, dt);
 
     if (isAir) {
       if (!car.wasAirborne) { car.wasAirborne = true; car.curAirT = 0; car.curAirMaxZ = airAlt; }
@@ -849,25 +1012,21 @@ function chaosStepSimulation(dt) {
       }
     }
 
-    // Track boundary guardrail measured relative to active branch center!
-    const sgB = activeBranch ? path.getSplitGeometryAtS(car.s, activeBranch) : null;
-    const bCen = sgB ? sgB.dCenter : 0;
-    const bLim = (sgB ? sgB.halfW : path.halfWidth) + 1.8;
-    if (Math.abs(car.d - bCen) > bLim && sdAfter.pt) {
-      const sign = Math.sign(car.d - bCen);
-      const excess = Math.abs(car.d - bCen) - bLim;
+    // Track boundary guardrail measured relative to centerline
+    const bLim = path.halfWidth + 1.8;
+    if (Math.abs(car.d) > bLim && sdAfter.pt) {
+      const sign = Math.sign(car.d);
+      const excess = Math.abs(car.d) - bLim;
       st.X -= sdAfter.pt.nx * sign * excess;
       st.Y -= sdAfter.pt.ny * sign * excess;
       st.v *= 0.65; st.u *= 0.94;
     }
 
-    // Anti-stall recovery guard (keeps slow collisions or off-branch drops from permanently halting Qualifying/Race!)
+    // Anti-stall recovery guard (keeps slow collisions or off-line drops from permanently halting Qualifying/Race!)
     if (!car.inLoop && Math.abs(st.u) < 2.2 && CHAOS_STAGE.simTime > 1.5 && ctrl.throttle > 0.15) {
       car.stallT += dt;
       if (car.stallT > 2.2 && sdAfter.pt) {
-        const recX = sdAfter.pt.x + sdAfter.pt.nx * bCen;
-        const recY = sdAfter.pt.y + sdAfter.pt.ny * bCen;
-        st.X = recX; st.Y = recY;
+        st.X = sdAfter.pt.x; st.Y = sdAfter.pt.y;
         st.Z = Math.max(0.05, rInfo.z_road || 0);
         st.psi = sdAfter.pt.heading;
         st.u = 10.5; st.v = 0; st.w = 0; st.p = 0; st.q = 0; st.r = 0;
@@ -901,20 +1060,22 @@ function chaosStepSimulation(dt) {
           nitro: car.nitro,
           air: isAir ? 1 : 0,
           inLoop: !!car.inLoop,
-          branch: activeBranchLabel
+          branch: slalomInfo.zoneLabel
         });
       }
     }
   }
 
-  // ── 2. Wheel-to-Wheel Elastic Contact (Race only, outside branches separated in Z!) ──
+  if (path.updateCones) path.updateCones(dt, cars);
+
+  // ── 2. Wheel-to-Wheel Elastic Contact (separate airborne/ground cars cleanly!) ──
   if (!isQual) {
     for (let i = 0; i < cars.length; i++) {
       for (let j = i + 1; j < cars.length; j++) {
         if (cars[i].inLoop || cars[j].inLoop) continue;
         const a = cars[i].eng.state, b = cars[j].eng.state;
         const za = cars[i].lastWorldZ || 0, zb = cars[j].lastWorldZ || 0;
-        if (Math.abs(za - zb) > 1.2) continue; // Separate High Bridge & Low Tunnel cars cleanly!
+        if (Math.abs(za - zb) > 1.2) continue;
         const dx = b.X - a.X, dy = b.Y - a.Y;
         const dist = Math.hypot(dx, dy);
         if (dist > 1e-4 && dist < 1.85) {
@@ -1043,8 +1204,8 @@ function _chaosCar3DPose(car, path) {
       T3: p3.T3
     };
   }
-  const rInf = path.getRoadElevation(st.X, st.Y, car.activeBranch);
-  const p3 = path.projectTrack3D(car.s, car.d, 0, car.activeBranch);
+  const rInf = path.getRoadElevation(st.X, st.Y);
+  const p3 = path.projectTrack3D(car.s, car.d, 0);
   const groundZ_mm = Math.max(p3.z, rInf.z_road || 0) * 1000 + 4;
   const carZ_mm = (STAGE_SHARED.getCarBaseZ(st) + p3.z * 1000);
   return {
@@ -1054,6 +1215,103 @@ function _chaosCar3DPose(car, path) {
     N3: [0, 0, 1],
     T3: [-Math.sin(st.psi || 0), Math.cos(st.psi || 0), 0]
   };
+}
+
+function _chaosDraw3DCones(ctx, path, fX_mm, fY_mm, E_x, E_y, E_z, fw, fovDist, projFast) {
+  if (!path.cones || !path.cones.length) return;
+  const colMap = { slalom: "#f97316", orange_big: "#f43f5e", blue: "#38bdf8", yellow: "#facc15" };
+  const list = [];
+  for (let i = 0; i < path.cones.length; i++) {
+    const c = path.cones[i];
+    const t = c.hit ? (c.hitTimer || 0) : 0;
+    const wx = (c.x + (c.hit ? (c.flyVx || 0) * t : 0)) * 1000;
+    const wy = (c.y + (c.hit ? (c.flyVy || 0) * t : 0)) * 1000;
+    const wz = Math.max(0, (c.z || 0) + (c.hit ? ((c.flyVz || 3.2) * t - 4.9 * t * t) : 0)) * 1000;
+    if ((wx - fX_mm) ** 2 + (wy - fY_mm) ** 2 > 130000 ** 2) continue;
+    const zc = (wx - E_x) * fw[0] + (wy - E_y) * fw[1] + (wz - E_z) * fw[2];
+    if (zc < 150) continue;
+    list.push({ c, wx, wy, wz, zc });
+  }
+  list.sort((a, b) => b.zc - a.zc);
+  for (let i = 0; i < list.length; i++) {
+    const { c, wx, wy, wz, zc } = list[i];
+    const hMm = (c.color === "orange_big" ? 500 : (c.color === "slalom" ? 400 : 320));
+    const rMm = (c.color === "orange_big" ? 185 : 145);
+    const pB = projFast(wx, wy, wz);
+    const pT = projFast(wx, wy, wz + hMm);
+    if (!pB || !pT) continue;
+    const rPx = Math.max(2.0, Math.min(18, rMm * fovDist / zc));
+    ctx.fillStyle = colMap[c.color] || "#f97316";
+    ctx.beginPath();
+    ctx.moveTo(pB[0] - rPx, pB[1]);
+    ctx.lineTo(pT[0], pT[1]);
+    ctx.lineTo(pB[0] + rPx, pB[1]);
+    ctx.closePath();
+    ctx.fill();
+    // White reflective band across middle of slalom/big cones
+    if (c.color === "slalom" || c.color === "orange_big") {
+      const mxL = pB[0] - rPx * 0.55 + (pT[0] - (pB[0] - rPx * 0.55)) * 0.35;
+      const mxR = pB[0] + rPx * 0.55 + (pT[0] - (pB[0] + rPx * 0.55)) * 0.35;
+      const my = pB[1] + (pT[1] - pB[1]) * 0.45;
+      ctx.strokeStyle = "#f8fafc";
+      ctx.lineWidth = Math.max(1.2, rPx * 0.28);
+      ctx.beginPath(); ctx.moveTo(mxL, my); ctx.lineTo(mxR, my); ctx.stroke();
+    }
+  }
+}
+
+function _chaosDraw3DObstacles(ctx, obsStates, fX_mm, fY_mm, E_x, E_y, E_z, fw, projFast) {
+  if (!obsStates || !obsStates.length) return;
+  for (let i = 0; i < obsStates.length; i++) {
+    const ob = obsStates[i];
+    const cx = ob.x * 1000, cy = ob.y * 1000;
+    if ((cx - fX_mm) ** 2 + (cy - fY_mm) ** 2 > 165000 ** 2) continue;
+    const zc = (cx - E_x) * fw[0] + (cy - E_y) * fw[1] + (500 - E_z) * fw[2];
+    if (zc < 200) continue;
+    const hwMm = (ob.halfW || 1.0) * 1000, hlMm = (ob.halfL || 0.8) * 1000;
+    const hMm = (ob.heightM || 1.15) * 1000;
+    const nx = ob.nx, ny = ob.ny, tx = -ob.ny, ty = ob.nx;
+    const bPts = [
+      projFast(cx - nx * hwMm - tx * hlMm, cy - ny * hwMm - ty * hlMm, 0),
+      projFast(cx + nx * hwMm - tx * hlMm, cy + ny * hwMm - ty * hlMm, 0),
+      projFast(cx + nx * hwMm + tx * hlMm, cy + ny * hwMm + ty * hlMm, 0),
+      projFast(cx - nx * hwMm + tx * hlMm, cy - ny * hwMm + ty * hlMm, 0)
+    ];
+    const tPts = [
+      projFast(cx - nx * hwMm - tx * hlMm, cy - ny * hwMm - ty * hlMm, hMm),
+      projFast(cx + nx * hwMm - tx * hlMm, cy + ny * hwMm - ty * hlMm, hMm),
+      projFast(cx + nx * hwMm + tx * hlMm, cy + ny * hwMm + ty * hlMm, hMm),
+      projFast(cx - nx * hwMm + tx * hlMm, cy - ny * hwMm + ty * hlMm, hMm)
+    ];
+    if (bPts.some(p => !p) || tPts.some(p => !p)) continue;
+
+    const isGate = ob.kind === "transverse_gate";
+    const bodyCol = isGate ? "rgba(245, 158, 11, 0.88)" : "rgba(239, 68, 68, 0.90)";
+    const rimCol = isGate ? "#fde047" : "#fca5a5";
+    for (let f = 0; f < 4; f++) {
+      const fn = (f + 1) % 4;
+      ctx.beginPath();
+      ctx.moveTo(bPts[f][0], bPts[f][1]); ctx.lineTo(bPts[fn][0], bPts[fn][1]);
+      ctx.lineTo(tPts[fn][0], tPts[fn][1]); ctx.lineTo(tPts[f][0], tPts[f][1]);
+      ctx.closePath();
+      ctx.fillStyle = (f % 2 === 0) ? bodyCol : "rgba(15, 23, 42, 0.88)";
+      ctx.fill();
+      ctx.strokeStyle = rimCol; ctx.lineWidth = 1.6; ctx.stroke();
+    }
+    ctx.beginPath();
+    ctx.moveTo(tPts[0][0], tPts[0][1]); ctx.lineTo(tPts[1][0], tPts[1][1]);
+    ctx.lineTo(tPts[2][0], tPts[2][1]); ctx.lineTo(tPts[3][0], tPts[3][1]);
+    ctx.closePath();
+    ctx.fillStyle = isGate ? "rgba(250, 204, 21, 0.92)" : "rgba(248, 113, 113, 0.92)";
+    ctx.fill(); ctx.stroke();
+
+    const pLbl = projFast(cx, cy, hMm + 360);
+    if (pLbl) {
+      ctx.fillStyle = rimCol; ctx.font = "bold 10px sans-serif"; ctx.textAlign = "center";
+      ctx.fillText(isGate ? "🚧 闸门" : "🚚 干扰车", pLbl[0], pLbl[1]);
+      ctx.textAlign = "left";
+    }
+  }
 }
 
 function renderChaosScene() {
@@ -1127,61 +1385,40 @@ function renderChaosScene() {
     [E_x, E_y, E_z], [look_x, look_y, look_z], camUp, w, h, fovDist, 90
   );
 
-  // 2. Render Main Ribbon + Split Branches (LR / HL Bridges) + Vertical 360° Loops!
+  // 2. Render Main Ribbon + FSC Slalom Corridor + Split-μ Half-Wet Patches + Vertical 360° Loops!
   const path = CHAOS_STAGE.path;
   const pts = path.pts, N = pts.length;
   const hwMm = path.halfWidth * 1000;
   const step = 2;
   const quads3d = [];
 
-  const pushStripQuads = (p3A, p3B, hwA, hwB, fillCol, edgeCol, kerbAlt, drawPillars) => {
+  const pushStripQuads = (p3A, p3B, hwA, hwB, fillCol, edgeCol, kerbAlt, drawPillars, splitLowSide) => {
     const cxMm = 0.5 * (p3A.x + p3B.x) * 1000, cyMm = 0.5 * (p3A.y + p3B.y) * 1000, czMm = 0.5 * (p3A.z + p3B.z) * 1000;
     const d2 = (cxMm - fX_mm) ** 2 + (cyMm - fY_mm) ** 2 + (czMm - fZ_mm) ** 2;
     if (d2 > 175000 ** 2) return;
     const zc = (cxMm - E_x) * fw[0] + (cyMm - E_y) * fw[1] + (czMm - E_z) * fw[2];
     if (zc < -8000) return;
-    quads3d.push({ p3A, p3B, hwA, hwB, zc, fillCol, edgeCol, kerbAlt, drawPillars });
+    quads3d.push({ p3A, p3B, hwA, hwB, zc, fillCol, edgeCol, kerbAlt, drawPillars, splitLowSide });
   };
 
   for (let i = 0; i < N; i += step) {
     const a = pts[i], b = pts[(i + step) % N];
     if (a.isLoopZone || b.isLoopZone) continue; // Rendered via smooth 48-seg 360° ring loop below!
-    if (a.isSplitZone && a.splitRef) {
-      const s0 = a.s, s1 = b.s > a.s ? b.s : path.totalLength;
-      const gA0 = path.getSplitGeometryAtS(s0, "A"), gA1 = path.getSplitGeometryAtS(Math.min(s1, a.splitRef.s1), "A");
-      const gB0 = path.getSplitGeometryAtS(s0, "B"), gB1 = path.getSplitGeometryAtS(Math.min(s1, a.splitRef.s1), "B");
-      if (gA0 && gA1) {
-        const isHigh = a.splitRef.kind === "hl";
-        pushStripQuads(
-          path.projectTrack3D(s0, gA0.dCenter, 0, "A"),
-          path.projectTrack3D(Math.min(s1, a.splitRef.s1), gA1.dCenter, 0, "A"),
-          gA0.halfW * 1000, gA1.halfW * 1000,
-          isHigh ? ((i / step) % 2 === 0 ? "rgba(56, 189, 248, 0.84)" : "rgba(14, 116, 144, 0.84)") : "rgba(52, 48, 60, 0.90)",
-          isHigh ? "#facc15" : "#fb923c", i % 4 === 0, isHigh && gA0.zOffset > 0.6 && (i % 8 === 0)
-        );
-      }
-      if (gB0 && gB1) {
-        const isHigh = a.splitRef.kind === "hl";
-        pushStripQuads(
-          path.projectTrack3D(s0, gB0.dCenter, 0, "B"),
-          path.projectTrack3D(Math.min(s1, a.splitRef.s1), gB1.dCenter, 0, "B"),
-          gB0.halfW * 1000, gB1.halfW * 1000,
-          isHigh ? "rgba(20, 26, 36, 0.92)" : "rgba(22, 48, 64, 0.92)",
-          isHigh ? "#38bdf8" : "#10b981", i % 4 === 0, false
-        );
-      }
-    } else {
-      const eA = path.getRoadElevation(a.x, a.y), eB = path.getRoadElevation(b.x, b.y);
-      const fill = a.isRampZone ? (((i / step) % 2 === 0) ? "rgba(234, 88, 12, 0.88)" : "rgba(245, 158, 11, 0.88)")
-        : (a.isWetZone ? "rgba(30, 75, 130, 0.88)"
-        : (a.isRoughZone ? (((i / step) % 2 === 0) ? "rgba(72, 62, 54, 0.90)" : "rgba(44, 48, 56, 0.90)")
-        : (((i / step) % 2 === 0) ? "rgba(24, 29, 38, 0.92)" : "rgba(30, 36, 46, 0.92)")));
-      pushStripQuads(
-        { x: a.x, y: a.y, z: eA.z_road || 0, B3: [a.nx, a.ny, 0] },
-        { x: b.x, y: b.y, z: eB.z_road || 0, B3: [b.nx, b.ny, 0] },
-        hwMm, hwMm, fill, ((i / step) % 2 === 0) ? "#ef4444" : "#f8fafc", i % 4 === 0, false
-      );
-    }
+    if ((a.x * 1000 - fX_mm) ** 2 + (a.y * 1000 - fY_mm) ** 2 > 180000 ** 2) continue;
+    const zA = a.zRoad || 0, zB = b.zRoad || 0;
+    const fill = a.isRampZone ? (((i / step) % 2 === 0) ? "rgba(234, 88, 12, 0.88)" : "rgba(245, 158, 11, 0.88)")
+      : (a.isSlalom ? (((i / step) % 2 === 0) ? "rgba(32, 38, 52, 0.94)" : "rgba(44, 52, 70, 0.94)")
+      : (a.isWetZone ? "rgba(30, 75, 130, 0.88)"
+      : (a.isRoughZone ? (((i / step) % 2 === 0) ? "rgba(72, 62, 54, 0.90)" : "rgba(44, 48, 56, 0.90)")
+      : (((i / step) % 2 === 0) ? "rgba(24, 29, 38, 0.92)" : "rgba(30, 36, 46, 0.92)"))));
+    const edgeCol = a.isSlalom
+      ? (((i / step) % 2 === 0) ? "#f97316" : "#38bdf8")
+      : (((i / step) % 2 === 0) ? "#ef4444" : "#f8fafc");
+    pushStripQuads(
+      { x: a.x, y: a.y, z: zA, B3: [a.nx, a.ny, 0] },
+      { x: b.x, y: b.y, z: zB, B3: [b.nx, b.ny, 0] },
+      hwMm, hwMm, fill, edgeCol, i % 4 === 0, false, a.isSplitWetZone ? (a.splitWetLowSide || null) : null
+    );
   }
 
   // Dense 48-segment 3D Vertical 360° Loop Ring Mesh!
@@ -1197,7 +1434,7 @@ function renderChaosScene() {
         pushStripQuads(
           pA, pB, 4200, 4200,
           (k % 2 === 0) ? "rgba(236, 72, 153, 0.72)" : "rgba(56, 189, 248, 0.72)",
-          (k % 2 === 0) ? "#22d3ee" : "#f472b6", true, (k % 12 === 0 && pA.z > 2.0)
+          (k % 2 === 0) ? "#22d3ee" : "#f472b6", true, (k % 12 === 0 && pA.z > 2.0), null
         );
       }
     }
@@ -1230,13 +1467,55 @@ function renderChaosScene() {
     ctx.fillStyle = q.fillCol;
     ctx.fill();
 
-    ctx.lineWidth = 2.6;
-    ctx.strokeStyle = q.edgeCol;
-    ctx.beginPath(); ctx.moveTo(pAL[0], pAL[1]); ctx.lineTo(pBL[0], pBL[1]); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(pAR[0], pAR[1]); ctx.lineTo(pBR[0], pBR[1]); ctx.stroke();
+    if (q.splitLowSide) {
+      const pAC = projFast(axMm, ayMm, azMm), pBC = projFast(bxMm, byMm, bzMm);
+      if (pAC && pBC) {
+        ctx.beginPath();
+        if (q.splitLowSide === "L") {
+          ctx.moveTo(pAL[0], pAL[1]); ctx.lineTo(pAC[0], pAC[1]);
+          ctx.lineTo(pBC[0], pBC[1]); ctx.lineTo(pBL[0], pBL[1]);
+        } else {
+          ctx.moveTo(pAC[0], pAC[1]); ctx.lineTo(pAR[0], pAR[1]);
+          ctx.lineTo(pBR[0], pBR[1]); ctx.lineTo(pBC[0], pBC[1]);
+        }
+        ctx.closePath();
+        ctx.fillStyle = "rgba(14, 165, 233, 0.52)";
+        ctx.fill();
+      }
+    }
+
+    if (q.zc < 90000) {
+      ctx.lineWidth = 2.6;
+      ctx.strokeStyle = q.edgeCol;
+      ctx.beginPath(); ctx.moveTo(pAL[0], pAL[1]); ctx.lineTo(pBL[0], pBL[1]); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(pAR[0], pAR[1]); ctx.lineTo(pBR[0], pBR[1]); ctx.stroke();
+    }
   }
 
-  // Potholes & Gate Arches (Start/Finish, Split Entries, Ramps, 360° Loop)
+  // FSC Slalom sinusoidal weave chalk guide line
+  if (path.slalomZones && path.slalomZones.length && path._slalomOffsetAt) {
+    for (let si = 0; si < path.slalomZones.length; si++) {
+      const sz = path.slalomZones[si];
+      const s0 = (typeof sz.sWeave0 === "number") ? sz.sWeave0 : sz.sGateIn;
+      const s1 = (typeof sz.sWeave1 === "number") ? sz.sWeave1 : sz.sGateOut;
+      let prevChalk = null;
+      ctx.strokeStyle = "rgba(251, 146, 60, 0.42)";
+      ctx.lineWidth = 2.0;
+      ctx.setLineDash([6, 6]);
+      for (let ss = s0; ss <= s1; ss += 2.0) {
+        const sp = path._sampleAtS(ss);
+        const dOff = path._slalomOffsetAt(sz, ss, 1);
+        const pC = projFast((sp.x + sp.nx * dOff) * 1000, (sp.y + sp.ny * dOff) * 1000, 15);
+        if (pC && prevChalk) {
+          ctx.beginPath(); ctx.moveTo(prevChalk[0], prevChalk[1]); ctx.lineTo(pC[0], pC[1]); ctx.stroke();
+        }
+        prevChalk = pC;
+      }
+      ctx.setLineDash([]);
+    }
+  }
+
+  // Potholes & Gate Arches (Start/Finish, FSC Slalom, Split-μ, Ramps, 360° Loop)
   for (let i = 0; i < path.potholes.length; i++) {
     const ph = path.potholes[i];
     const pIdx = Math.min(N - 1, Math.round((ph.s0 / path.totalLength) * N));
@@ -1273,8 +1552,14 @@ function renderChaosScene() {
   };
   drawArch(0, "🏁 START / FINISH", "#ffffff");
   for (const r of path.ramps) drawArch(r.s0 + r.len, r.tag, "#38bdf8");
-  for (const sz of (path.splitZones || [])) drawArch(sz.s0, sz.tag, "#facc15");
+  for (const sz of (path.slalomZones || [])) drawArch(sz.sGateIn, "🐍 FSC 绕桩区", "#fb923c");
+  for (const sw of (path.splitWetZones || [])) drawArch(sw.s0, "💧 Split-μ", "#22d3ee");
   for (const lp of (path.loop360s || [])) drawArch(lp.s0, lp.tag, "#f472b6");
+
+  // Render 3D Cones & Deterministic Moving Obstacles before cars
+  _chaosDraw3DCones(ctx, path, fX_mm, fY_mm, E_x, E_y, E_z, fw, fovDist, projFast);
+  const obsStates = path.getObstacleStates ? path.getObstacleStates(CHAOS_STAGE.simTime) : [];
+  _chaosDraw3DObstacles(ctx, obsStates, fX_mm, fY_mm, E_x, E_y, E_z, fw, projFast);
 
   // 3. Render All 6 Colored Cars Sorted Back-to-Front in 3D World Space
   const glActive = (typeof CAR3D_GL !== "undefined" && CAR3D_GL.isActiveForStage());
@@ -1497,32 +1782,69 @@ function _renderChaosLeaderboard(ctx) {
 function _renderChaosMinimap(ctx, w, h, path) {
   if (!path || !path.pts.length) return;
   const mw = 186, mh = 186, mx = w - mw - 14, my = 14;
-  ctx.save();
-  ctx.fillStyle = "rgba(13, 17, 23, 0.86)";
-  ctx.strokeStyle = "rgba(56, 189, 248, 0.45)";
-  ctx.lineWidth = 1;
-  ctx.beginPath(); ctx.roundRect(mx, my, mw, mh, 8); ctx.fill(); ctx.stroke();
-
-  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-  for (let i = 0; i < path.pts.length; i += 2) {
-    const p = path.pts[i];
-    if (p.x < minX) minX = p.x; if (p.x > maxX) maxX = p.x;
-    if (p.y < minY) minY = p.y; if (p.y > maxY) maxY = p.y;
+  let mc = CHAOS_STAGE._minimapCache;
+  if (!mc || mc.path !== path) {
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (let i = 0; i < path.pts.length; i += 2) {
+      const p = path.pts[i];
+      if (p.x < minX) minX = p.x; if (p.x > maxX) maxX = p.x;
+      if (p.y < minY) minY = p.y; if (p.y > maxY) maxY = p.y;
+    }
+    const pad = 16, spanX = Math.max(20, maxX - minX + pad * 2), spanY = Math.max(20, maxY - minY + pad * 2);
+    const scale = Math.min((mw - 20) / spanX, (mh - 30) / spanY);
+    const midX = (minX + maxX) * 0.5, midY = (minY + maxY) * 0.5;
+    let bg = null;
+    if (typeof document !== "undefined" && document.createElement) {
+      bg = document.createElement("canvas");
+      bg.width = mw; bg.height = mh;
+      const bctx = bg.getContext("2d");
+      if (bctx) {
+        bctx.fillStyle = "rgba(13, 17, 23, 0.86)";
+        bctx.strokeStyle = "rgba(56, 189, 248, 0.45)";
+        bctx.lineWidth = 1;
+        bctx.beginPath(); bctx.roundRect(0.5, 0.5, mw - 1, mh - 1, 8); bctx.fill(); bctx.stroke();
+        const cx0 = mw * 0.5, cy0 = mh * 0.5 + 8;
+        const toLocal = (x, y) => [cx0 + (x - midX) * scale, cy0 - (y - midY) * scale];
+        const stride = Math.max(1, Math.floor(path.pts.length / 260));
+        for (let i = 0; i < path.pts.length; i += stride) {
+          const a = path.pts[i], b = path.pts[(i + stride) % path.pts.length];
+          const [ax, ay] = toLocal(a.x, a.y), [bx, by] = toLocal(b.x, b.y);
+          bctx.beginPath(); bctx.moveTo(ax, ay); bctx.lineTo(bx, by);
+          bctx.strokeStyle = a.isLoopZone ? "#f472b6" : (a.isSlalom ? "#fb923c" : (a.isSplitWetZone ? "#22d3ee" : (a.isRampZone ? "#f97316" : (a.isWetZone ? "#38bdf8" : "rgba(148,163,184,0.65)"))));
+          bctx.lineWidth = (a.isLoopZone || a.isSlalom || a.isSplitWetZone) ? 3.2 : 2.0;
+          bctx.stroke();
+        }
+        bctx.fillStyle = "#fda4af"; bctx.font = "bold 9.5px monospace";
+        bctx.fillText(path.meta.shortName, 8, 13);
+      }
+    }
+    mc = { path, scale, midX, midY, bg };
+    CHAOS_STAGE._minimapCache = mc;
   }
-  const pad = 16, spanX = Math.max(20, maxX - minX + pad * 2), spanY = Math.max(20, maxY - minY + pad * 2);
-  const scale = Math.min((mw - 20) / spanX, (mh - 30) / spanY);
-  const cx = mx + mw * 0.5, cy = my + mh * 0.5 + 8;
-  const midX = (minX + maxX) * 0.5, midY = (minY + maxY) * 0.5;
-  const toM = (x, y) => [cx + (x - midX) * scale, cy - (y - midY) * scale];
 
-  const stride = Math.max(1, Math.floor(path.pts.length / 260));
-  for (let i = 0; i < path.pts.length; i += stride) {
-    const a = path.pts[i], b = path.pts[(i + stride) % path.pts.length];
-    const [ax, ay] = toM(a.x, a.y), [bx, by] = toM(b.x, b.y);
-    ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by);
-    ctx.strokeStyle = a.isLoopZone ? "#f472b6" : (a.isSplitZone ? "#facc15" : (a.isRampZone ? "#f97316" : (a.isWetZone ? "#38bdf8" : "rgba(148,163,184,0.65)")));
-    ctx.lineWidth = (a.isLoopZone || a.isSplitZone) ? 3.2 : 2.0;
-    ctx.stroke();
+  ctx.save();
+  if (mc.bg) {
+    ctx.drawImage(mc.bg, mx, my);
+  }
+  const cx = mx + mw * 0.5, cy = my + mh * 0.5 + 8;
+  const toM = (x, y) => [cx + (x - mc.midX) * mc.scale, cy - (y - mc.midY) * mc.scale];
+
+  if (path.cones && path.cones.length) {
+    for (let i = 0; i < path.cones.length; i++) {
+      const c = path.cones[i];
+      if (c.color !== "slalom") continue;
+      const [kx, ky] = toM(c.x, c.y);
+      ctx.fillStyle = c.hit ? "rgba(148,163,184,0.5)" : "#f97316";
+      ctx.beginPath(); ctx.arc(kx, ky, 2.2, 0, Math.PI * 2); ctx.fill();
+    }
+  }
+
+  const obsStates = path.getObstacleStates ? path.getObstacleStates(CHAOS_STAGE.simTime) : [];
+  for (let i = 0; i < obsStates.length; i++) {
+    const ob = obsStates[i];
+    const [ox, oy] = toM(ob.x, ob.y);
+    ctx.fillStyle = ob.kind === "transverse_gate" ? "#facc15" : "#ef4444";
+    ctx.fillRect(ox - 2.8, oy - 2.8, 5.6, 5.6);
   }
 
   for (let i = 0; i < CHAOS_STAGE.cars.length; i++) {
@@ -1534,9 +1856,6 @@ function _renderChaosMinimap(ctx, w, h, path) {
     ctx.lineWidth = c.isPlayer ? 1.8 : 1.0;
     ctx.stroke();
   }
-
-  ctx.fillStyle = "#fda4af"; ctx.font = "bold 9.5px monospace";
-  ctx.fillText(path.meta.shortName, mx + 8, my + 13);
   ctx.restore();
 }
 
@@ -1545,14 +1864,16 @@ function _renderChaosMinimap(ctx, w, h, path) {
  * ============================================================================ */
 function chaosBuildPostRaceSummary() {
   const path = CHAOS_STAGE.path;
-  const L = path ? path.totalLength : 1700;
+  const L = path ? path.totalLength : 2000;
   const totalDist = CHAOS_STAGE.lapsTotal * L;
   const sorted = CHAOS_STAGE.cars.slice().sort((a, b) => a.rank - b.rank);
-  const p1Time = (sorted[0] && sorted[0].finishTime) || CHAOS_STAGE.simTime || 1;
+  const p1Time = (sorted[0] && _chaosEffectiveFinishTime(sorted[0])) || CHAOS_STAGE.simTime || 1;
   return sorted.map(c => {
     const fin = c.finishTime || CHAOS_STAGE.simTime;
+    const pen = c.conePenaltySec || 0;
+    const effFin = fin + pen;
     const avgKmh = c.speedSamples > 0 ? (c.sumSpeedKmh / c.speedSamples) : (totalDist / Math.max(1, fin)) * 3.6;
-    const spList = Object.values(c.splitHistory || {});
+    const hazardStr = `桩${c.coneHits || 0}(+${pen.toFixed(0)}s) / 障${c.obstacleHits || 0}`;
     return {
       id: c.id,
       rank: c.rank,
@@ -1563,7 +1884,11 @@ function chaosBuildPostRaceSummary() {
       hex: c.hex,
       qualTime: c.qualTime,
       finishTime: fin,
-      gapSec: Math.max(0, fin - p1Time),
+      effFinishTime: effFin,
+      coneHits: c.coneHits || 0,
+      conePenaltySec: pen,
+      obstacleHits: c.obstacleHits || 0,
+      gapSec: Math.max(0, effFin - p1Time),
       bestLap: c.bestLap,
       maxSpeedKmh: c.maxSpeedKmh || 0,
       avgSpeedKmh: avgKmh,
@@ -1575,7 +1900,8 @@ function chaosBuildPostRaceSummary() {
       bottomOuts: c.bottomOuts,
       boostSec: c.boostActiveTime || 0,
       loopCount: c.loopCount || 0,
-      branchesStr: spList.length ? spList.map(x => x.split(" · ")[0]).join(" / ") : "常规主线",
+      hazardStr,
+      branchesStr: hazardStr,
       cfg: c.S_cfg,
       trace: c.trace || [],
       isPlayer: c.isPlayer
@@ -1607,12 +1933,13 @@ function _chaosDrawTelemetryCharts(rows, idA, idB) {
   const path = CHAOS_STAGE.path;
   const L = path ? path.totalLength : 1700;
 
-  // Helper to paint feature bands (splits / 360° loops)
+  // Helper to paint feature bands (FSC slalom / Split-μ / 360° loops / ramps)
   const paintFeatureBands = (ctx, W, H) => {
     if (!path) return;
     const pw = W - pad.l - pad.r, ph = H - pad.t - pad.b;
     const bands = [];
-    for (const sz of (path.splitZones || [])) bands.push({ s0: sz.s0, s1: sz.s1, col: "rgba(250,204,21,0.10)", lbl: "分叉" });
+    for (const sz of (path.slalomZones || [])) bands.push({ s0: sz.sGateIn, s1: sz.sGateOut, col: "rgba(251,146,60,0.16)", lbl: "FSC绕桩" });
+    for (const sw of (path.splitWetZones || [])) bands.push({ s0: sw.s0, s1: sw.s1, col: "rgba(34,211,238,0.14)", lbl: "Split-μ" });
     for (const lp of (path.loop360s || [])) bands.push({ s0: lp.s0, s1: lp.s1, col: "rgba(244,114,182,0.16)", lbl: "360°环" });
     for (const r of (path.ramps || [])) bands.push({ s0: r.s0, s1: r.landingS, col: "rgba(249,115,22,0.12)", lbl: "飞坡" });
     for (const b of bands) {
@@ -1751,12 +2078,12 @@ function _chaosRenderCmpCards(rows, idA, idB) {
   const tr_A = cA.cfg.limF ? cA.cfg.limF[1] : 50, tr_B = cB.cfg.limF ? cB.cfg.limF[1] : 50;
   const aeroA = cA.cfg.qs ? cA.cfg.qs.aeroF : 1000, aeroB = cB.cfg.qs ? cB.cfg.qs.aeroF : 1000;
   const cards = [
-    { k: "完赛名次 & 排位变化", a: `P${cA.rank} (排位P${cA.gridRank})`, b: `P${cB.rank} (排位P${cB.gridRank})`, d: `${(cA.finishTime - cB.finishTime >= 0 ? "+" : "")}${(cA.finishTime - cB.finishTime).toFixed(2)} s` },
+    { k: "完赛名次 & 排位变化", a: `P${cA.rank} (排位P${cA.gridRank})`, b: `P${cB.rank} (排位P${cB.gridRank})`, d: `${(cA.effFinishTime - cB.effFinishTime >= 0 ? "+" : "")}${(cA.effFinishTime - cB.effFinishTime).toFixed(2)} s` },
     { k: "极速 / 平均车速", a: `${cA.maxSpeedKmh.toFixed(1)} / ${cA.avgSpeedKmh.toFixed(1)} km/h`, b: `${cB.maxSpeedKmh.toFixed(1)} / ${cB.avgSpeedKmh.toFixed(1)} km/h`, d: `极速差 ${(cA.maxSpeedKmh - cB.maxSpeedKmh).toFixed(1)} km/h` },
     { k: "悬挂刚度 & 行程设定", a: `kS=${fKS_A} · ±${tr_A}mm`, b: `kS=${fKS_B} · ±${tr_B}mm`, d: `触底 ${cA.bottomOuts} vs ${cB.bottomOuts} 次` },
     { k: "气动下压力 / 质量", a: `${aeroA}N · ${cA.cfg.mTotal}kg`, b: `${aeroB}N · ${cB.cfg.mTotal}kg`, d: `最大侧G ${cA.maxAyG.toFixed(2)} vs ${cB.maxAyG.toFixed(2)}g` },
     { k: "飞坡滞空 & 环道峰值", a: `${cA.airCount}次 · 最高Z=${cA.peakWorldZM.toFixed(1)}m`, b: `${cB.airCount}次 · 最高Z=${cB.peakWorldZM.toFixed(1)}m`, d: `落地G ${cA.peakLandG.toFixed(1)} vs ${cB.peakLandG.toFixed(1)}g` },
-    { k: "氮气加速 & 分叉选线", a: `用氮${cA.boostSec.toFixed(1)}s · ${cA.branchesStr}`, b: `用氮${cB.boostSec.toFixed(1)}s · ${cB.branchesStr}`, d: `最速圈 ${cA.bestLap ? cA.bestLap.toFixed(2) + "s" : "--"} vs ${cB.bestLap ? cB.bestLap.toFixed(2) + "s" : "--"}` }
+    { k: "氮气加速 & 绕桩/障碍控制", a: `用氮${cA.boostSec.toFixed(1)}s · ${cA.hazardStr}`, b: `用氮${cB.boostSec.toFixed(1)}s · ${cB.hazardStr}`, d: `最速圈 ${cA.bestLap ? cA.bestLap.toFixed(2) + "s" : "--"} vs ${cB.bestLap ? cB.bestLap.toFixed(2) + "s" : "--"}` }
   ];
   host.innerHTML = cards.map(cd => `
     <div class="chaos-cmp-stat">
@@ -1778,7 +2105,7 @@ function openChaosResultsOverlay() {
     const modeLabel = (CHAOS_STAGE.vehType === "mixed")
       ? "MIXED 六车异构大乱斗"
       : (CHAOS_STAGE.vehType === "custom" ? `CUSTOM 自定义 ${rows.length} 车混战` : CHAOS_STAGE.vehType.toUpperCase());
-    sub.textContent = `赛道：${CHAOS_STAGE.path.meta.name} | 车型平台：${modeLabel} | 完赛圈数：${CHAOS_STAGE.lapsTotal} 圈 | 冠军：${rows[0].name} (${rows[0].finishTime.toFixed(2)} s)`;
+    sub.textContent = `赛道：${CHAOS_STAGE.path.meta.name} | 车型平台：${modeLabel} | 完赛圈数：${CHAOS_STAGE.lapsTotal} 圈 | 冠军：${rows[0].name} (${rows[0].effFinishTime.toFixed(2)} s)`;
   }
 
   tbWrap.innerHTML = `
@@ -1786,7 +2113,7 @@ function openChaosResultsOverlay() {
       <thead>
         <tr>
           <th>名次</th><th>涂装 / 调教流派</th><th>排位→完赛</th><th>总用时 / Gap</th><th>最快圈速</th>
-          <th>极速 / 均速</th><th>腾空次数 / 最高滞空</th><th>触底 / 落地G</th><th>氮气使用</th><th>分叉选线</th><th>机械核心参数</th>
+          <th>极速 / 均速</th><th>腾空次数 / 最高滞空</th><th>触底 / 落地G</th><th>氮气使用</th><th>绕桩碰桩 / 障碍碰撞</th><th>机械核心参数</th>
         </tr>
       </thead>
       <tbody>
@@ -1798,17 +2125,18 @@ function openChaosResultsOverlay() {
           const cMeta = (typeof VEHICLE_CLASSES !== "undefined") ? VEHICLE_CLASSES.getMeta(r.cfg.vehicleType) : null;
           const cLm = (typeof VEHICLE_CLASSES !== "undefined") ? VEHICLE_CLASSES.getLaunchMode(r.cfg.launchMode) : null;
           const clsSub = cMeta ? `<div style="font-size:10px;color:#7dd3fc;">${cMeta.shortName} · ${cLm ? cLm.shortTag : ""}</div>` : "";
+          const penTag = r.conePenaltySec > 0 ? `<span style="color:#fb923c;">(+${r.conePenaltySec.toFixed(0)}s罚)</span>` : "";
           return `<tr class="${r.isPlayer ? "me-row" : ""}">
             <td><b>P${r.rank}</b></td>
             <td><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${r.hex};margin-right:6px;border:1px solid #fff;"></span><b>${r.name}</b>${clsSub}</td>
             <td>Q${r.gridRank} → P${r.rank} (${deltaStr})</td>
-            <td style="font-family:monospace;"><b>${r.finishTime.toFixed(2)}s</b> <span style="color:#94a3b8;">(+${r.gapSec.toFixed(2)}s)</span></td>
+            <td style="font-family:monospace;"><b>${r.effFinishTime.toFixed(2)}s</b> ${penTag} <span style="color:#94a3b8;">(+${r.gapSec.toFixed(2)}s)</span></td>
             <td style="font-family:monospace;">${r.bestLap ? r.bestLap.toFixed(2) + "s" : "--"}</td>
             <td style="font-family:monospace;">${r.maxSpeedKmh.toFixed(1)} / ${r.avgSpeedKmh.toFixed(1)}</td>
             <td>${r.airCount}次 · ${r.maxAirM.toFixed(2)}m</td>
             <td>${r.bottomOuts}次 · ${r.peakLandG.toFixed(1)}g</td>
             <td>${r.boostSec.toFixed(1)} s</td>
-            <td style="font-size:10.5px;color:#7dd3fc;">${r.branchesStr}</td>
+            <td style="font-size:10.5px;color:#7dd3fc;">${r.hazardStr}</td>
             <td style="font-size:10.5px;color:#94a3b8;font-family:monospace;">kS=${kSF} ±${limF}mm · ${aeroF}N · ${r.cfg.mTotal}kg</td>
           </tr>`;
         }).join("")}
@@ -1843,7 +2171,6 @@ function openChaosResultsOverlay() {
  * ============================================================================ */
 function syncChaosUI() {
   if (typeof document === "undefined") return;
-  document.querySelectorAll(".chaos-trk-btn").forEach(btn => btn.classList.toggle("on", btn.dataset.ctrk === CHAOS_STAGE.trackId));
   document.querySelectorAll(".chaos-cam-btn").forEach(btn => btn.classList.toggle("on", btn.dataset.ccam === CHAOS_STAGE.camMode));
   document.querySelectorAll(".chaos-col-btn").forEach(btn => {
     const lid = btn.dataset.cliv;
@@ -1879,9 +2206,14 @@ function syncChaosUI() {
   if (elSpd) elSpd.value = String(CHAOS_STAGE.timeScale);
 }
 
-function updateChaosHUD(res) {
+function updateChaosHUD(res, force) {
   let pCar = (res && res.player) || _chaosPlayerCar();
   if (!pCar) return;
+  if (!force && typeof performance !== "undefined") {
+    const nowMs = performance.now();
+    if (nowMs - (CHAOS_STAGE._hudLastMs || 0) < 90 && CHAOS_STAGE.phase !== "finished") return;
+    CHAOS_STAGE._hudLastMs = nowMs;
+  }
   const setTxt = (id, txt) => { const el = document.getElementById(id); if (el) el.textContent = txt; };
   const isQual = (CHAOS_STAGE.phase === "qualifying");
   const focusCar = (isQual && pCar.qualState !== "running")
@@ -1934,7 +2266,7 @@ function updateChaosHUD(res) {
           <span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${c.hex};border:1px solid #fff;"></span>
           <div>
             <div class="fsae-sc-title" style="font-size:11px;">${isQual ? "Q" : "P"}${c.rank} · ${c.name} <span style="color:#8b949e;font-weight:400;">(${c.currentBranchLabel})</span> ${nBadge}</div>
-            <div class="fsae-sc-sub">跳台${c.airborneCount}次 · 最高Z ${c.peakWorldZM.toFixed(1)}m · 触底${c.bottomOuts}</div>
+            <div class="fsae-sc-sub">跳台${c.airborneCount}次 · 最高Z ${c.peakWorldZM.toFixed(1)}m · 桩${c.coneHits || 0} 障${c.obstacleHits || 0}</div>
           </div>
         </div>
         <b class="fsae-sc-pts" style="color:${c.isPlayer ? "#fde047" : "#79c0ff"};font-size:11px;">${rightCol}</b>
@@ -2011,7 +2343,7 @@ function openChaosStage() {
   }
   CHAOS_STAGE.prevVehType = (typeof S !== "undefined" && S.vehicleType) ? S.vehicleType : "formula";
   CHAOS_STAGE.vehType = CHAOS_STAGE.prevVehType;
-  chaosStartQualifying();
+  chaosStartQualifyingParallel();
   CHAOS_STAGE.lastTime = performance.now();
   if (_chaosRaf) cancelAnimationFrame(_chaosRaf);
   const loop = (now) => {
@@ -2020,7 +2352,9 @@ function openChaosStage() {
     CHAOS_STAGE.lastTime = now;
     if (CHAOS_STAGE.playing && CHAOS_STAGE.phase !== "finished") {
       const scaledDt = rawDt * (CHAOS_STAGE.timeScale || 1.0);
-      const subN = Math.max(1, Math.ceil(scaledDt / (1 / 60)));
+      const subN = (CHAOS_STAGE.timeScale <= 1.05 && scaledDt <= 0.028)
+        ? 1
+        : Math.max(1, Math.min(4, Math.round(scaledDt / (1 / 60))));
       const h = scaledDt / subN;
       let res = null;
       for (let s = 0; s < subN; s++) res = chaosStepSimulation(h);
@@ -2218,9 +2552,6 @@ function closeChaosStage() {
 }
 
 function initChaosStageEvents() {
-  document.querySelectorAll(".chaos-trk-btn").forEach(btn => {
-    btn.addEventListener("click", () => { CHAOS_STAGE.trackId = btn.dataset.ctrk || "devils_gauntlet"; chaosStartQualifying(); });
-  });
   document.querySelectorAll(".chaos-cam-btn").forEach(btn => {
     btn.addEventListener("click", () => {
       CHAOS_STAGE.camMode = btn.dataset.ccam || "behind";
@@ -2231,7 +2562,7 @@ function initChaosStageEvents() {
   document.querySelectorAll(".chaos-col-btn").forEach(btn => {
     btn.addEventListener("click", () => {
       CHAOS_STAGE.playerLivery = btn.dataset.cliv || "green";
-      if (typeof CAR3D_GL !== "undefined" && typeof CAR3D_GL.setLivery === "function") CAR3D_GL.setLivery(CHAOS_STAGE.playerLivery);
+      if (typeof CAR3D_GL !== "undefined" && CAR3D_GL.setLivery === "function") CAR3D_GL.setLivery(CHAOS_STAGE.playerLivery);
       CHAOS_STAGE.cars.forEach(c => { c.isPlayer = (c.id === CHAOS_STAGE.playerLivery); });
       syncChaosUI();
     });
@@ -2240,11 +2571,11 @@ function initChaosStageEvents() {
   if (selVeh) selVeh.addEventListener("change", () => {
     CHAOS_STAGE.vehType = selVeh.value || "formula";
     if (CHAOS_STAGE.vehType === "custom") {
-      chaosStartQualifying();
+      chaosStartQualifyingParallel();
       CHAOS_STAGE.bannerMsg = "🎛️ 已开启自定义阵容模式，可点「选车混战」随时勾选出战车辆与搭配！";
       CHAOS_STAGE.bannerUntil = (typeof performance !== "undefined" ? performance.now() : 0) + 3600;
     } else {
-      chaosStartQualifying();
+      chaosStartQualifyingParallel();
     }
   });
   const btnCustom = document.getElementById("chaosCustomBtn");
@@ -2255,13 +2586,13 @@ function initChaosStageEvents() {
   if (btnCustomQual) btnCustomQual.addEventListener("click", () => {
     CHAOS_STAGE.vehType = "custom";
     closeChaosCustomOverlay();
-    chaosStartQualifying();
+    chaosStartQualifyingParallel();
   });
   const btnCustomGrid = document.getElementById("chaosCustomStartGridBtn");
   if (btnCustomGrid) btnCustomGrid.addEventListener("click", () => {
     CHAOS_STAGE.vehType = "custom";
     closeChaosCustomOverlay();
-    chaosStartGridLaunch({ order: null });
+    chaosStartGridLaunchParallel({ order: null });
   });
   document.querySelectorAll(".chaos-preset-btn").forEach(btn => {
     btn.addEventListener("click", () => chaosApplyCustomPreset(btn.dataset.cpreset || "allstars"));
@@ -2272,7 +2603,7 @@ function initChaosStageEvents() {
   if (selSpd) selSpd.addEventListener("change", () => { CHAOS_STAGE.timeScale = Math.max(0.5, parseFloat(selSpd.value || "1")); syncChaosUI(); });
 
   const btnSkip = document.getElementById("chaosSkipQualBtn");
-  if (btnSkip) btnSkip.addEventListener("click", () => chaosStartGridLaunch({ order: null }));
+  if (btnSkip) btnSkip.addEventListener("click", () => chaosStartGridLaunchParallel({ order: null }));
   const btnPlay = document.getElementById("chaosPlayBtn");
   if (btnPlay) btnPlay.addEventListener("click", () => { CHAOS_STAGE.playing = !CHAOS_STAGE.playing; syncChaosUI(); });
   const btnWide = document.getElementById("chaosWideBtn");
@@ -2282,12 +2613,12 @@ function initChaosStageEvents() {
   const btnAuto = document.getElementById("chaosAutoBtn");
   if (btnAuto) btnAuto.addEventListener("click", () => { CHAOS_STAGE.autoPilot = !CHAOS_STAGE.autoPilot; syncChaosUI(); });
   const btnReset = document.getElementById("chaosResetBtn");
-  if (btnReset) btnReset.addEventListener("click", () => chaosStartQualifying());
+  if (btnReset) btnReset.addEventListener("click", () => chaosStartQualifyingParallel());
 
   const btnResQ = document.getElementById("chaosResQualBtn");
-  if (btnResQ) btnResQ.addEventListener("click", () => chaosStartQualifying());
+  if (btnResQ) btnResQ.addEventListener("click", () => chaosStartQualifyingParallel());
   const btnResR = document.getElementById("chaosResRandBtn");
-  if (btnResR) btnResR.addEventListener("click", () => chaosStartGridLaunch({ order: null }));
+  if (btnResR) btnResR.addEventListener("click", () => chaosStartGridLaunchParallel({ order: null }));
   const btnResC = document.getElementById("chaosResCloseBtn");
   if (btnResC) btnResC.addEventListener("click", () => _chaosHideResults());
 
@@ -2307,7 +2638,7 @@ function initChaosStageEvents() {
     if (k === "d" || e.key === "ArrowRight") CHAOS_STAGE.keys.d = true;
     if (e.key === " ") CHAOS_STAGE.keys.space = true;
     if (e.key === "Shift" || k === "f") CHAOS_STAGE.keys.boost = true;
-    if (k === "r") chaosStartQualifying();
+    if (k === "r") chaosStartQualifyingParallel();
     if (k === "v") { CHAOS_STAGE.wideMode = !CHAOS_STAGE.wideMode; syncChaosUI(); }
     if (e.key === "Escape") closeChaosStage();
   });
@@ -2333,6 +2664,9 @@ if (typeof window !== "undefined") {
   window.chaosBuildRace = chaosBuildRace;
   window.chaosStartQualifying = chaosStartQualifying;
   window.chaosStartGridLaunch = chaosStartGridLaunch;
+  window.chaosStartQualifyingParallel = chaosStartQualifyingParallel;
+  window.chaosStartGridLaunchParallel = chaosStartGridLaunchParallel;
+  window.chaosWarmCapabilities = chaosWarmCapabilities;
   window.chaosStepSimulation = chaosStepSimulation;
   window.chaosBuildPostRaceSummary = chaosBuildPostRaceSummary;
   window.openChaosResultsOverlay = openChaosResultsOverlay;
@@ -2348,3 +2682,4 @@ if (typeof window !== "undefined") {
     else initChaosStageEvents();
   }
 }
+if (typeof globalThis !== "undefined" && this !== globalThis) Object.assign(globalThis, { /* @esm-globals */ CHAOS_CAMS_CONFIG, CHAOS_STAGE, CHAOS_LINEUP_PRESETS, _chaosActiveOrder, _chaosMatMul3, _chaosPrepareCarConfig, _chaosSpawnCarObj, _chaosInitQualifying, _chaosInitGrid, _chaosHideResults, chaosStartQualifying, chaosStartGridLaunch, _chaosPrepToken, chaosBuildRace, _chaosEmitSparks, _chaosPlayerCar, _chaosUpdateCarLoopAndPos, _chaosFinalizeRace, _chaosEffectiveFinishTime, _chaosUpdateSlalomAndZone, _chaosHandleCarHazards, chaosStepSimulation, _chaosCar3DPose, _chaosDraw3DCones, _chaosDraw3DObstacles, renderChaosScene, _renderChaosQualResultCard, _renderChaosFiveLightsGantry, _renderChaosLeaderboard, _renderChaosMinimap, chaosBuildPostRaceSummary, _chaosDrawChartAxes, _chaosDrawTelemetryCharts, _chaosRenderCmpCards, openChaosResultsOverlay, syncChaosUI, updateChaosHUD, _chaosSyncAudio, _chaosRaf, openChaosStage, chaosRenderCustomOverlay, openChaosCustomOverlay, closeChaosCustomOverlay, chaosApplyCustomPreset, closeChaosStage, initChaosStageEvents });

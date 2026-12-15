@@ -133,7 +133,115 @@ console.log('=== 9. 开发看板（C2）===');
   assert(anchored.every(r => r.errPct < 10), '锚偏差都在 10% 内（模型自洽）');
 }
 
-console.log(`\n========================================`);
-console.log(`All ${passed}/${total} compare checks passed!`);
-console.log(`========================================`);
-process.exit(0);
+/* ── 10. Phase A2：ConfigStore Undo/Redo/Diff + 多核 A/B/C 并发对比 ── */
+async function runPhaseA2Checks() {
+  console.log('=== 10. Phase A2 (ConfigStore + A/B/C Workers) ===');
+  const { pathToFileURL } = require('url');
+  const path = require('path');
+  const csMod = await import(pathToFileURL(path.join(__dirname, '..', 'core', 'config-store.js')).href);
+  const wpMod = await import(pathToFileURL(path.join(__dirname, '..', 'core', 'worker-pool.js')).href);
+  const { ConfigStore, applySnapshotToHost, compileSetupSnapshot } = csMod;
+  const { SimWorkerPool } = wpMod;
+
+  const store = new ConfigStore({
+    maxEntries: 10,
+    capture: () => compileSetupSnapshot(S, ctx.SIM, { compileSnapshot: ctx.compileVehicleSnapshot }),
+    apply: (snap) => applySnapshotToHost(snap, {
+      S, SIM: ctx.SIM, rebuild: ctx.rebuild, refreshDerived: ctx.refreshDerived, UI: ctx.UI
+    })
+  });
+  ctx.CONFIG_STORE = store;
+
+  const kS0 = S.front.kS;
+  const arb0 = S.rear.arb.d;
+  const beforeLen = 1;
+  store.record('初始基线');
+  assert(store.list().length === beforeLen && !store.canUndo(), '初始基线已入栈（不可继续 Undo）');
+
+  S.front.kS = +(kS0 * 1.25).toFixed(4);
+  store.record('前簧 +25%');
+  S.rear.arb.d = +(arb0 + 3).toFixed(4);
+  store.record('后ARB +3mm');
+  assert(store.list().length === 3 && store.canUndo(), '两次改动入栈（len=3）');
+
+  const d02 = store.diffBetween(0, 2);
+  assert(d02 && d02.count >= 2 && d02.changes.some(c => c.path === 'front.kS') && d02.changes.some(c => c.path === 'rear.arb.d'),
+    `快照 Diff 检出 ${d02 && d02.count} 处精确改动`);
+
+  const u1 = store.undo();
+  assert(u1.ok && Math.abs(S.rear.arb.d - arb0) < 1e-6 && Math.abs(S.front.kS - kS0 * 1.25) < 1e-4,
+    'Undo #1 精确回退后 ARB，保留前簧');
+  assert(store.canRedo(), 'Undo 后支持 Redo');
+
+  const u2 = store.undo();
+  assert(u2.ok && Math.abs(S.front.kS - kS0) < 1e-6, 'Undo #2 精确回到初始基线');
+
+  const r1 = store.redo();
+  assert(r1.ok && Math.abs(S.front.kS - kS0 * 1.25) < 1e-4, 'Redo 恢复前簧改动');
+
+  /* 分支截断验证：在中间态做新编辑应丢弃旧 Redo 分支 */
+  S.rear.kS = +(S.rear.kS * 1.15).toFixed(4);
+  store.record('分支改后簧');
+  assert(!store.canRedo() && store.list().length === 3, 'Undo 后新建分支自动截断旧 Redo 尾链');
+
+  /* 还原到初始状态并验证 captureScheme 不污染历史栈 */
+  store.jumpTo(0);
+  const histBeforeCmp = store.list().length;
+  CMP.captureScheme({
+    name: '临时scheme', veh: S.vehicleType, wb: S.wb, hcg: S.hcg, hs: S.hs,
+    mTotal: S.mTotal, mSprung: S.mSprung,
+    front: Object.assign({}, S.front, { kS: kS0 * 1.1 }),
+    rear: S.rear
+  });
+  assert(store.list().length === histBeforeCmp, 'COMPARE.captureScheme 挂起历史记录，不污染 Undo 栈');
+
+  /* Worker runTrackLimit 逐位一致性 + A/B/C 无状态多核并发对比 */
+  const snapA = ctx.compileVehicleSnapshot(S, ctx.SIM);
+  const sB = JSON.parse(JSON.stringify(S)); sB.front.kS = kS0 * 1.25;
+  const sC = JSON.parse(JSON.stringify(S)); sC.front.kS = kS0 * 0.80;
+  const snapB = ctx.compileVehicleSnapshot(sB, ctx.SIM);
+  const snapC = ctx.compileVehicleSnapshot(sC, ctx.SIM);
+
+  const trackOpts = { steerDeg: 8, speeds: [8, 12, 16], settleSecs: 2.5, dt: 0.002 };
+  const syncTrackB = CMP.trackLimit(Object.assign({ snapshot: snapB }, trackOpts));
+  const pool = new SimWorkerPool({ maxWorkers: 3 });
+  try {
+    const workerTrackB = await pool.runTask({ type: 'runTrackLimit', snapshot: snapB, opts: trackOpts });
+    assert(Math.abs(workerTrackB.metrics.peakAyG - syncTrackB.metrics.peakAyG) < 1e-12,
+      `Worker runTrackLimit 与主线程逐位一致 (${workerTrackB.metrics.peakAyG.toFixed(6)} g)`);
+
+    const hostFreeze = JSON.stringify({ front: S.front, rear: S.rear, kS0: S.front.kS });
+    const abc = await CMP.compareMultiAsync([
+      { label: 'A 基准', snapshot: snapA, statics: CMP.staticRows() },
+      { label: 'B 硬簧', snapshot: snapB, statics: [] },
+      { label: 'C 软簧', snapshot: snapC, statics: [] }
+    ], { pool, skipStatics: true, trackOpts });
+
+    assert(JSON.stringify({ front: S.front, rear: S.rear, kS0: S.front.kS }) === hostFreeze,
+      'A/B/C 多核并发对比全程零污染全局 S');
+    assert(abc && abc.records.length === 3 && abc.diff && abc.diff.labels.length === 3,
+      `多核 A/B/C 返回 3 列对比结果 (${abc && abc.backend})`);
+    assert(abc.paramDiffs.length === 2 && abc.paramDiffs[0].changes.some(c => c.path === 'front.kS'),
+      'compareMultiAsync 自动输出 A→B / A→C 参数差异摘要');
+
+    /* 槽位 C 与 diffABC 接口测试 */
+    const capC = CMP.capture('C');
+    assert(capC.slot === 'C' && CMP.slots.C && CMP.slots.C.snapshot && CMP.slots.C.snapshot._isSnapshot,
+      'COMPARE.capture("C") 槽位与不可变 snapshot 就绪');
+    const dABC = CMP.diffABC();
+    assert(dABC && dABC.labels.length === 3 && dABC.paramDiffs.length === 2,
+      'COMPARE.diffABC() 合并 A/B/C 三槽指标与参数差异');
+  } finally {
+    await pool.terminate();
+  }
+}
+
+runPhaseA2Checks().then(() => {
+  console.log(`\n========================================`);
+  console.log(`All ${passed}/${total} compare checks passed!`);
+  console.log(`========================================`);
+  process.exit(0);
+}).catch((err) => {
+  console.error('[FAIL] Phase A2 async check failed:', err);
+  process.exit(1);
+});

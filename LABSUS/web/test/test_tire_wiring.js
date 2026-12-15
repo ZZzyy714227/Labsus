@@ -171,10 +171,11 @@ function runChecks(webDir, ok, fail, opts) {
     `G23-P1b/5: 组合滑移下合力/摩擦圆 = ${worstRatio.toFixed(3)} ≤ ${T.FRICTION_CIRCLE_TOL}（不超摩擦圆）`);
 
   /* ── 6. ★ 标定必须真的生效 ─────────────────────────────────── */
-  // 6a. Fy0 提高 → 相对抓地力提高
+  // 6a. Fy0 提高 → 相对抓地力提高（在车辆自身参考载荷 FzRef = mTotal·g/4 处 LS 因子恒为 1）
   const grip2 = Object.assign({}, ENG_DEFAULT, { Fy0: ENG_DEFAULT.Fy0 * 1.25 });
   const engG = new Engine(makeS(), makeSIM(grip2), 0);
-  const cG = characterize(engG, ENG_DEFAULT.FzNom, MU);
+  const fzRefG = engG.resolveTireParams().FzRef;
+  const cG = characterize(engG, fzRefG, MU);
   ok(Math.abs(cG.peakMu - MU * 1.25) < T.MU_TOL,
     `G23-P1b/6a: 标定 Fy0 ×1.25 → 峰值 Fy/Fz ${cG.peakMu.toFixed(3)} ≈ ${MU}×1.25=${(MU * 1.25).toFixed(3)}（接线前恒 ${MU}，标定无效）`);
   // 6b. By 提高 → 曲线更陡 → 峰值侧偏角更小

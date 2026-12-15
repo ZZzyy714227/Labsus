@@ -1121,3 +1121,4 @@ if (typeof document !== "undefined") {
     initFsaeStageEvents();
   }
 }
+if (typeof globalThis !== "undefined" && this !== globalThis) Object.assign(globalThis, { /* @esm-globals */ FSAE_CAMS_CONFIG, FSAE_STAGE, _fsaeGetCapFn, buildFsaePath, _fsaeResetRunState, fsaeBuildSubEvent, fsaeSwitchEvent, fsaeSwitchAutocrossTrack, fsaeSwitchVehicle, fsaeStepSimulation, renderFsaeScene, _renderFsaeMinimap, syncFsaeUI, updateFsaeHUD, fsaeStageLoop, openFsaeStage, closeFsaeStage, initFsaeStageEvents });

@@ -659,8 +659,9 @@ class CircuitPath extends TrackPath {
     return 2.0 * Math.sin(0.5 * dpsi) / chord;
   }
 
-  constructor(waypoints, mu = 1.35, aggressiveness = 1.0) {
+  constructor(waypoints, mu = 1.35, aggressiveness = 1.0, opts = null) {
     super();
+    const _o = opts || {};
     this.mu = mu;
     this.aggressiveness = aggressiveness || 1.0;
     this.pts = [];
@@ -982,28 +983,27 @@ class CircuitPath extends TrackPath {
        由悬架决定（P29「几何差异被逐圈学习压平」的根因）。
        `CAR_CAPABILITY` 用 15-DOF 实测三项能力并接上气动 v² 项；拿不到就回退
        旧常数 ⇒ **逐位不变**。 */
-    const _capMod = (typeof window !== 'undefined' && window.CAR_CAPABILITY)
-      ? window.CAR_CAPABILITY
-      : ((typeof CAR_CAPABILITY !== 'undefined') ? CAR_CAPABILITY : null);
-    /* 2026-11-26：**默认开启，`S.carEnvelope === false` 可回退**。
-       历史：2026-11-20 引入车能力表时默认关闭，理由是当时驾驶员追不住 100%
-       极限剖面（无 ABS、无长程制动规划，实跑反复大侧滑）。2026-11-26 驾驶员
-       升级（能力包络前馈 + 制动扫描 + 前轴滑移守卫 + ABS）后实测跟踪倍率
-       1.22× → 1.01×、峰值侧偏 14.2° → 8.8°，默认开才成立；回退开关保留给
-       回归/对照（`test_car_capability.js` 第 5 节锁定 legacy 行为逐位不变）。 */
-    const _capEnabled = !!(typeof window !== 'undefined' && window.S && window.S.carEnvelope !== false);
-    const _cap = (_capEnabled && _capMod && typeof _capMod.forPath === 'function') ? _capMod.forPath() : null;
+    const _capMod = _o.capMod
+      || ((typeof CAR_CAPABILITY !== 'undefined') ? CAR_CAPABILITY
+        : ((typeof globalThis !== 'undefined' && globalThis.CAR_CAPABILITY) ? globalThis.CAR_CAPABILITY
+          : ((typeof window !== 'undefined' && window.CAR_CAPABILITY) ? window.CAR_CAPABILITY : null)));
+    const _srcS = (_o.snapshot && _o.snapshot.S) ? _o.snapshot.S
+      : (_o.S || ((typeof S !== 'undefined' && S) ? S
+        : ((typeof globalThis !== 'undefined' && globalThis.S) ? globalThis.S
+          : ((typeof window !== 'undefined' && window.S) ? window.S : null))));
+    const _capEnabled = (_o.carEnvelope !== undefined) ? !!_o.carEnvelope : !!(_srcS && _srcS.carEnvelope !== false);
+    const _cap = (_capEnabled && _capMod && typeof _capMod.forPath === 'function')
+      ? _capMod.forPath({ cap: _o.cap, S: _srcS, snapshot: _o.snapshot, quick: _o.quick })
+      : null;
     this.capabilityMode = _cap ? 'car' : 'legacy';
     this.capability = _cap ? _cap.cap : null;
     this.capabilityFn = _cap || null;   // 供测试/诊断：v 相关的 lateral/brake/accel
-    /* 2026-11-26：记录建路时的能力指纹。换胎/换档/改硬点后 `v_max` 仍是旧包络
-       （建路时烘焙），赛道循环据此检测并自动重建剖面。 */
     this._capCfgKey = (_cap && _capMod && typeof _capMod._cfgKey === 'function')
-      ? _capMod._cfgKey() : null;
+      ? _capMod._cfgKey(_srcS) : null;
     this.driverMode = 'race';
     this.closed = true;
 
-    const vehType = (typeof window !== "undefined" && window.S && window.S.vehicleType) ? window.S.vehicleType : "formula";
+    const vehType = (_srcS && _srcS.vehicleType) ? _srcS.vehicleType : (_o.vehicleType || "formula");
     const v_top_kmh = _cap
       ? ((vehType === "kart") ? 165.0 : (vehType === "baja" || vehType === "trophy_truck") ? 240.0 : 410.0)
       : ((vehType === "formula") ? 335.0 : (vehType === "gt3" || vehType === "sport") ? 295.0 : (vehType === "kart") ? 140.0 : 245.0);
@@ -1017,7 +1017,7 @@ class CircuitPath extends TrackPath {
     const accUtilPlan = 0.92 + 0.08 * aggrFrac;
     const a_lat_max = Math.max(4.5, this.mu * 9.81 * 0.85 * aggrScale);
 
-    const useTireMuP = (typeof window !== "undefined" && window.S && window.S.tireMuFromParams === true);
+    const useTireMuP = !!(_srcS && _srcS.tireMuFromParams === true);
     const muEnvRatio = useTireMuP ? 1.0 : Math.min(1.02, Math.max(0.55, this.mu / 1.35));
 
     for(let i = 0; i < P; i++){
@@ -1300,10 +1300,19 @@ class CircuitPath extends TrackPath {
   }
 }
 
-window.TrackPath = TrackPath;
-window.CirclePath = CirclePath;
-window.StraightPath = StraightPath;
-window.CircuitPath = CircuitPath;
+if (typeof globalThis !== "undefined") {
+  globalThis.TrackPath = TrackPath;
+  globalThis.CirclePath = CirclePath;
+  globalThis.StraightPath = StraightPath;
+  globalThis.CircuitPath = CircuitPath;
+}
+if (typeof window !== "undefined") {
+  window.TrackPath = TrackPath;
+  window.CirclePath = CirclePath;
+  window.StraightPath = StraightPath;
+  window.CircuitPath = CircuitPath;
+}
 
 
 
+if (typeof globalThis !== "undefined" && this !== globalThis) Object.assign(globalThis, { /* @esm-globals */ TrackPath, CirclePath, StraightPath, CircuitPath });

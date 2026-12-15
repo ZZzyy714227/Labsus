@@ -66,7 +66,9 @@ Powered by a zero-build browser workbench and an optional Python numerical engin
 
 ## Quick Start
 
-**Zero-Dependency Browser Run**
+> **Prerequisite**: The frontend uses native ES Modules (`<script type="module">`) and Web Workers; **open via a local HTTP server** rather than `file://` direct open.
+
+**Zero-Dependency Local HTTP Server**
 
 ```bash
 python -m http.server 8000 --directory LABSUS/web
@@ -94,14 +96,14 @@ All test suites run from `LABSUS/` using zero-npm Node `vm` sandboxes plus dual 
 cd LABSUS
 
 # Run every gate in one command (non-zero exit on failure)
-python tools/gates/check_all.py           # 53 checks: ruff / pytest / 44 node suites / triple parity / provenance / docs / baselines
+python tools/gates/check_all.py           # 54 checks: ruff / pytest / 45 node suites / triple parity / provenance / docs / baselines
 python tools/gates/check_all.py --quick   # 5 sub-second checks (ruff / module-roles / provenance / docs / baselines)
 
 # Individual entry points
 pytest engine/tests -q                 # 373 passed / 1 skipped (skip = OptimumK rows not entered, explicit)
 ruff check engine                      # All checks passed
-node web/test/test_dom.js              # 397 assertions: shell structure / V4 parity / regressions
-node web/test/stage_boot_check.js      # 83 assertions: module order / TDZ / 3 stages x 20 frames
+node web/test/test_dom.js              # 399 assertions: shell structure / V4 parity / regressions
+node web/test/stage_boot_check.js      # 84 assertions: module order / TDZ / 3 stages x 20 frames
 node web/test/tphys_parity.cjs         # JS TPHYS <-> Python transient parity (measured worst 0.35%)
 node web/test/kc_parity.cjs            # 4-preset dual-axle K&C / ARB / 3rd-element / Modal parity (< 1e-4)
 node web/test/k1_k3_steady_parity.cjs  # K1 15-DOF <-> K3 Python transient 6-case steady parity
@@ -122,8 +124,10 @@ LABSUS/                           # Engineering root
 │   │   └── v4.css                # V4 layout & light/dark theme tokens
 │   ├── vendor/
 │   │   └── three.min.js          # Three.js r147 offline WebGL kernel
-│   ├── js/                       # Modular domain scripts (52 single-responsibility modules)
+│   ├── core/                     # Native ES Module + Web Workers multi-core compute kernel (VehicleSnapshot & Worker Pool)
+│   ├── js/                       # Modular domain scripts (53 single-responsibility modules)
 │   │   ├── 01-core.js            # Math library / state / matrix ops
+│   │   ├── 01b-param-schema.js   # Single-source Parameter Schema Registry (UI/AI/Diff/Backend)
 │   │   ├── 02-presets.js         # 8 vehicle presets (FSAE / Formula-E EV / LMP1-H / GT3 / Drift V8 / Baja / Trophy Truck)
 │   │   ├── 02b-livery-modes.js   # 6-color livery setup mapping & heterogeneous Mixed-Class config builder
 │   │   ├── 02c-vehicle-classes.js# 5 launch modes & 8-class powertrain/suspension registry
@@ -175,7 +179,7 @@ LABSUS/                           # Engineering root
 │   │   ├── 29-chaos-arena.js     # Devil's Gauntlet chaos tracks (L/R & H/L forks / 360° vertical loops / straight jumps)
 │   │   ├── 29b-chaos-stage.js    # Qualifying + 5-light start, P1 nitro ban, 6-car WebGL & post-race telemetry charts
 │   │   └── 30-sound-engine.js    # Web Audio physical sound synthesizer (ICE/EV/tire squeal/landings/impacts/lights)
-│   └── test/                     # 44 regression suites + physics_audit + triple parity
+│   └── test/                     # 45 regression suites + physics_audit + triple parity
 ├── engine/                       # Python FastAPI numerical engine
 │   ├── server.py                 # FastAPI server entry (:8001)
 │   ├── src/                      # Solvers (K&C / Bushing / Optimizer / Pacejka / Transient)

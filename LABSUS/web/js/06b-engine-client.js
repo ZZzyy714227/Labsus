@@ -577,3 +577,4 @@ async function engineOptimize(opts){
 }
 if(typeof window!=="undefined") window.engineOptimize=engineOptimize;
 
+if (typeof globalThis !== "undefined" && this !== globalThis) Object.assign(globalThis, { /* @esm-globals */ ENG, engRow, engNum, setKcStatus, engineSyncTb, engineDisconnect, presetBushings, _ENGINE_DWB_KEYS, _engineSafePoints, _engineSafeArch, enginePayload, engineRender, bushCalibParse, bushCalibApply, bushCalibReset, buildBushingCalibPanel, buildEnginePanel, buildEngineResults, CH, buildChassisPanel, buildChassisResults, tireCalibParse, tireCalibSample, buildTireCalibPanel, kcMeasuredParse, kcMeasuredApply, kcMeasuredClear, buildKcMeasuredPanel, chassisPayload, setChStatus, chassisRender });

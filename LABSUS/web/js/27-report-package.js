@@ -14,8 +14,11 @@
   const SCHEMA = "LABSUS_ANALYSIS_V2";
   const PROPOSAL_SCHEMA = "LABSUS_PROPOSAL_V1";
 
-  /* AI 允许修改的参数白名单（前缀通配）——档位（轮胎/动力）刻意不在其中 */
-  const EDITABLE = [
+  const _schemaPolicy = (global.PARAM_SCHEMA && typeof global.PARAM_SCHEMA.getAiPolicy === "function")
+    ? global.PARAM_SCHEMA.getAiPolicy() : null;
+
+  /* AI 允许修改的参数白名单（前缀通配）——优先来自 PARAM_SCHEMA 单一真源 */
+  const EDITABLE = _schemaPolicy ? _schemaPolicy.editable.slice() : [
     "hardpoints.*",
     "springs.*",
     "arb.*",
@@ -28,13 +31,10 @@
     "mass.*"
   ];
 
-  /* 物理边界（越界一律拒绝，不做静默夹紧） */
-  const BOUNDS = {
-    /* 2026-11-24 按四车型真实预设校准：kS 36(kS baja)~140(gt3 rear)、ARB 0~28、
-       质量 230(fsae)~1350(gt3_sport)、hcg 270~450 —— 边界要覆盖全部车型，
-       否则默认车（前簧 105 N/mm）自己都过不了校验。 */
-    "springs.front.kSNmm": [15, 250],
-    "springs.rear.kSNmm": [12, 250],
+  /* 物理边界（越界一律拒绝，不做静默夹紧）——优先来自 PARAM_SCHEMA 单一真源 */
+  const BOUNDS = _schemaPolicy ? JSON.parse(JSON.stringify(_schemaPolicy.bounds)) : {
+    "springs.front.kSNmm": [15, 260],
+    "springs.rear.kSNmm": [12, 260],
     "springs.front.cRNsmm": [0.5, 40],
     "springs.rear.cRNsmm": [0.5, 40],
     "arb.front.dMm": [0, 45],
@@ -63,13 +63,14 @@
     "differential.front.lockNm": [0, 300],
     "differential.rear.bias": [1.0, 5.0],
     "differential.rear.lockNm": [0, 300],
-    "mass.mTotalKg": [150, 1600],
-    "mass.mSprungKg": [100, 1500],
+    "mass.mTotalKg": [150, 2400],
+    "mass.mSprungKg": [100, 2200],
     "mass.hcgMm": [200, 600],
     "hardpoints": [-900, 900]
   };
 
-  const UNITS = { length: "mm", force: "N", angle: "deg", mass: "kg", speed: "m/s", freq: "Hz" };
+  const UNITS = _schemaPolicy ? Object.assign({}, _schemaPolicy.units)
+    : { length: "mm", force: "N", angle: "deg", mass: "kg", speed: "m/s", freq: "Hz" };
 
   function isNum(v) { return typeof v === "number" && isFinite(v); }
 

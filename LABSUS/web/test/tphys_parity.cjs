@@ -30,7 +30,9 @@ let src = html;
 let start = src.indexOf(marker);
 if (start < 0) {
   const htmlDir = path.dirname(htmlPath);
-  const srcTags = [...html.matchAll(/<script src="([^"]+)"><\/script>/g)].map(m => m[1]);
+  const srcTags = [...html.matchAll(/<script\s+(?:type="module"\s+)?src="([^"]+)"><\/script>/g)]
+    .map(m => m[1])
+    .filter(rel => rel.startsWith('js/'));
   for (const rel of srcTags) {
     const p = path.join(htmlDir, rel);
     if (!fs.existsSync(p)) continue;

@@ -32,6 +32,7 @@ const ctx = {
 };
 ctx.globalThis = ctx; ctx.window = ctx;
 vm.createContext(ctx);
+vm.runInContext(fs.readFileSync(path.join(webDir, 'js', '01b-param-schema.js'), 'utf8'), ctx, { filename: '01b-param-schema.js' });
 vm.runInContext(fs.readFileSync(path.join(webDir, 'js', '28-ai-loop.js'), 'utf8'), ctx, { filename: '28-ai-loop.js' });
 
 const LOOP = ctx.AI_LOOP;

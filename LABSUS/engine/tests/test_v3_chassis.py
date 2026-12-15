@@ -337,15 +337,27 @@ def test_chassis_jacking_lifts_sprung_mass():
     assert 0.0 < ld["jacking_heave_mm"] < 50.0
 
 
-def test_kinematics_jacking_formula():
-    """kinematics.jacking：F_jack = Fy·2·z_RC/T；负 RC 下拉；退化输入状态机。"""
-    from src.legacy.kinematics import jacking
-    r = jacking(fy_sprung_n=5000.0, rc_h_mm=50.0, track_mm=1600.0)
-    assert r.status == "VALID" and abs(r.value - 5000.0 * 100.0 / 1600.0) < 1e-9
-    r_neg = jacking(fy_sprung_n=5000.0, rc_h_mm=-20.0, track_mm=1600.0)
-    assert r_neg.status == "VALID" and r_neg.value < 0.0
-    assert jacking(5000.0, 50.0, 0.0).status == "SOLVER_FAILED"
-    assert jacking(5000.0, float("nan"), 1600.0).status == "NOT_APPLICABLE"
+def test_v3_production_convention_alignment():
+    """Phase D (F-71)：v3 生产坐标系与前端 PARAM_SCHEMA及 /api/v3/health 约定严格对齐。"""
+    import server
+
+    from src.api.schema_registry import get_coordinate_convention
+    from src.core.convention import V3_PRODUCTION_CONVENTION, production_convention_dict
+
+    assert V3_PRODUCTION_CONVENTION.x_axis == "outboard"
+    assert V3_PRODUCTION_CONVENTION.y_axis == "forward"
+    assert V3_PRODUCTION_CONVENTION.z_axis == "up"
+    assert V3_PRODUCTION_CONVENTION.spec_revision == "v3-production"
+
+    schema_conv = get_coordinate_convention()
+    assert schema_conv["xAxis"] == V3_PRODUCTION_CONVENTION.x_axis
+    assert schema_conv["yAxis"] == V3_PRODUCTION_CONVENTION.y_axis
+    assert schema_conv["zAxis"] == V3_PRODUCTION_CONVENTION.z_axis
+    assert schema_conv["specRevision"] == V3_PRODUCTION_CONVENTION.spec_revision
+
+    h = server.health()
+    assert h["coordinate_convention"] == production_convention_dict()
+    assert h["schema_convention_revision"] == "v3-production"
 
 
 def test_hollow_arb_wall_reduces_roll_stiffness():

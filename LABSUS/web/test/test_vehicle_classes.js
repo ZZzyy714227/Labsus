@@ -149,7 +149,7 @@ ctx.CHAOS_STAGE.active = true;
 ctx.CHAOS_STAGE.headless = true;
 ctx.CHAOS_STAGE.playing = true;
 ctx.CHAOS_STAGE.autoPilot = true;
-ctx.CHAOS_STAGE.trackId = "sky_jumper_gp";
+ctx.CHAOS_STAGE.trackId = "devils_gauntlet";
 ctx.CHAOS_STAGE.vehType = "mixed";
 ctx.CHAOS_STAGE.lapsTotal = 1;
 ctx.chaosStartGridLaunch({ fixedHold: 0.6 });

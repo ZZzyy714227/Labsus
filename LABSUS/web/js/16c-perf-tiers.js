@@ -363,3 +363,4 @@ if (typeof window !== 'undefined') {
     if (typeof window !== 'undefined') window.__PERF_UI_READY = true;
   } catch (e) { console.warn('PERF tiers init failed:', e); }
 })();
+if (typeof globalThis !== "undefined" && this !== globalThis) Object.assign(globalThis, { /* @esm-globals */ TIRE_TIERS, POWER_TIERS, PERF_TIERS, PERF });

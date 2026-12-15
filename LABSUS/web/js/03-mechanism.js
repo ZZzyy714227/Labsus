@@ -881,3 +881,4 @@ function usSweepCompute(){
 /* ================================ 6. 动力学 (4-Post Rig 显式积分) ================================ */
 const FS=1000;
 function unsprungMass(axis){let s=0;HP_META.forEach(d=>{if(!d[4])s+=d[5];});return s;}
+if (typeof globalThis !== "undefined" && this !== globalThis) Object.assign(globalThis, { /* @esm-globals */ buildMech, projLink, projHinge, projBody, projRockerStrut, residual, sweepProj, solveKin, setChassis, resetMech, driveTo, isect2, axisAtY, arbGeom, arbRate, solveStaticLinkLoads, _solveStaticComplianceDelta, deriveComplianceSteer, deriveComplianceLongSteer, deriveComplianceCamber, ackermann, evalAckermannPct, heave3rdActive, heave3rdWheelRateNm, heave3rdForceN, modalAuditJS, metrics, findLimits, saveState, loadState, runSweep, sampleSweep, TIRE_MF_QS, applyTireCalib, solveQuasiStatic, rollSteerRate, usSweepCompute, FS, unsprungMass });

@@ -1354,3 +1354,4 @@ window.FsaeAutocrossPath = FsaeAutocrossPath;
 window.computeFsaeAccelScore = computeFsaeAccelScore;
 window.computeFsaeSkidpadScore = computeFsaeSkidpadScore;
 window.computeFsaeAutocrossScore = computeFsaeAutocrossScore;
+if (typeof globalThis !== "undefined" && this !== globalThis) Object.assign(globalThis, { /* @esm-globals */ FSAE_TRACK_DATA, FSAE_AUTOCROSS_META, computeFsaeAccelScore, computeFsaeSkidpadScore, computeFsaeAutocrossScore, checkFsaeCones, _FsaeBasePath, FsaeAccelPath, FsaeSkidpadPath, FsaeSlalomPath, FsaeAutocrossPath, FsaeDlcPath, FsaeTrailBrakePath });

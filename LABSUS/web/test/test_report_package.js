@@ -35,7 +35,7 @@ const ctx = {
 };
 ctx.globalThis = ctx; ctx.window = ctx;
 vm.createContext(ctx);
-for (const f of ['26-report-charts.js', '27-report-package.js']) {
+for (const f of ['01b-param-schema.js', '26-report-charts.js', '27-report-package.js']) {
   vm.runInContext(fs.readFileSync(path.join(webDir, 'js', f), 'utf8'), ctx, { filename: f });
 }
 
@@ -151,6 +151,17 @@ assert(md.includes('轴: 3 点 · 值: 3 点'), 'MD 图表清单按 axes/values 
 const b = PKG.build(rep);
 assert(b.html && b.json && b.markdown && b.hash, 'build 返回三件套 + hash');
 assert(b.hash === A.hash, 'build.hash 与 JSON.hash 一致');
+
+/* ── Phase B: 单一真源 Schema 一致性 ── */
+const PS = ctx.PARAM_SCHEMA;
+assert(PS && PS.VERSION === 1, 'PARAM_SCHEMA 单一真源已加载');
+const aiPol = PS.getAiPolicy();
+assert(JSON.stringify(PKG.BOUNDS) === JSON.stringify(aiPol.bounds), 'REPORT_PACKAGE.BOUNDS 与 PARAM_SCHEMA 完全同源');
+assert(JSON.stringify(PKG.EDITABLE) === JSON.stringify(aiPol.editable), 'REPORT_PACKAGE.EDITABLE 与 PARAM_SCHEMA 完全同源');
+const kSSpec = PS.uiSliderSpec('spring_kS', { S: { axis: 'rear', rear: { kS: 14 } } });
+assert(kSSpec.min() === 12 && kSSpec.max() === 260, 'uiSliderSpec 按轴自动解析下界（rear kS min=12，修复旧 40 误截断）');
+const mTotSpec = PS.uiSliderSpec('mTotal', { S: { mTotal: 235 } });
+assert(mTotSpec.min === 150 && mTotSpec.max === 2400 && mTotSpec.get() === 235, 'mTotal 滑块范围 [150,2400] 覆盖 Formula 235kg~TrophyTruck');
 
 console.log('\nReport Package Tests: ' + passed + ' passed, ' + failed + ' failed');
 process.exit(failed ? 1 : 0);

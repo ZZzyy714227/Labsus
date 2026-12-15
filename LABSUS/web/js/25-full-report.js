@@ -324,16 +324,9 @@
       samples.map(s => s.t), [{ name: "u", y: samples.map(s => s.v) }]);
   }
 
-  function collectRideBench() {
-    if (typeof RIDE_BENCH === "undefined") return { skipped: true };
-    const step = RIDE_BENCH.run("step", { ampMm: 5, dur: 2.5 });
-    const sweep = RIDE_BENCH.run("sweep", { ampMm: 2, cycles: 5 });
-    const impulse = RIDE_BENCH.run("impulse", { ampMm: 10, dur: 1.8 });
-    const randomC = RIDE_BENCH.run("random", { isoClass: "C", speedMs: 16.7, dur: 6.0 });
-    const freedecay = RIDE_BENCH.run("freedecay", { dur: 3.0, over: { zeroDamping: true } });
-
+  function _formatRideSection(step, sweep, impulse, randomC, freedecay) {
     const charts = [];
-    const pushTime = (res, title, key, scale) => {
+    const pushTime = (res, title, key) => {
       if (!res || !res.series || !Array.isArray(res.series.t)) return;
       const c = _chartLine(title, "mm", "时间 (s)", "车身 Z (mm)", _sub(res.series.t, 5),
         [{ name: "Z", y: _sub(res.series[key] || res.series.Z, 5).map(v => (isFinite(v) ? +(v * 1000).toFixed(2) : null)) }]);
@@ -357,19 +350,17 @@
     };
   }
 
-  function collectLatBench() {
-    if (typeof LAT_BENCH === "undefined") return { skipped: true };
-    const steady = LAT_BENCH.steadyCircle({ speed: 14, steerDeg: 5, dur: 5.0 });
-    const rollGrad = LAT_BENCH.rollGradient({ speeds: [8, 10, 12, 14, 16] });
-    const steerStep = LAT_BENCH.steerStep({ speed: 16, steerDeg: 4, dur: 2.5 });
-    const analytic = LAT_BENCH.analytic();
-    let trackLim = null;
-    if (typeof COMPARE !== "undefined" && typeof COMPARE.trackLimit === "function") {
-      try {
-        const tl = COMPARE.trackLimit({});
-        trackLim = tl ? tl.metrics : null;
-      } catch (e) {}
-    }
+  function collectRideBench() {
+    if (typeof RIDE_BENCH === "undefined") return { skipped: true };
+    const step = RIDE_BENCH.run("step", { ampMm: 5, dur: 2.5 });
+    const sweep = RIDE_BENCH.run("sweep", { ampMm: 2, cycles: 5 });
+    const impulse = RIDE_BENCH.run("impulse", { ampMm: 10, dur: 1.8 });
+    const randomC = RIDE_BENCH.run("random", { isoClass: "C", speedMs: 16.7, dur: 6.0 });
+    const freedecay = RIDE_BENCH.run("freedecay", { dur: 3.0, over: { zeroDamping: true } });
+    return _formatRideSection(step, sweep, impulse, randomC, freedecay);
+  }
+
+  function _formatLatSection(steady, rollGrad, steerStep, analytic, trackLim) {
     return {
       steadyCircle14ms5deg: steady && steady.metrics,
       rollGradientDegPerG: rollGrad && rollGrad.metrics ? rollGrad.metrics.gradDegPerG : null,
@@ -403,11 +394,23 @@
     };
   }
 
-  function collectLongBench() {
-    if (typeof LONG_BENCH === "undefined") return { skipped: true };
-    const acc = LONG_BENCH.accelTest({ distM: 75, maxSecs: 10.0 });
-    const brk = LONG_BENCH.brakeTest({ vStartKmh: 100, pedal: 0.95, maxSecs: 7.0 });
-    const sweep = LONG_BENCH.brakeBiasSweep({ vStartKmh: 100, pedal: 0.95 });
+  function collectLatBench() {
+    if (typeof LAT_BENCH === "undefined") return { skipped: true };
+    const steady = LAT_BENCH.steadyCircle({ speed: 14, steerDeg: 5, dur: 5.0 });
+    const rollGrad = LAT_BENCH.rollGradient({ speeds: [8, 10, 12, 14, 16] });
+    const steerStep = LAT_BENCH.steerStep({ speed: 16, steerDeg: 4, dur: 2.5 });
+    const analytic = LAT_BENCH.analytic();
+    let trackLim = null;
+    if (typeof COMPARE !== "undefined" && typeof COMPARE.trackLimit === "function") {
+      try {
+        const tl = COMPARE.trackLimit({});
+        trackLim = tl ? tl.metrics : null;
+      } catch (e) {}
+    }
+    return _formatLatSection(steady, rollGrad, steerStep, analytic, trackLim);
+  }
+
+  function _formatLongSection(acc, brk, sweep) {
     return {
       accel75m: acc ? {
         reached: acc.reached, timeSec: fin(acc.timeSec), vEndKmh: fin(acc.vEndKmh),
@@ -453,11 +456,16 @@
     };
   }
 
-  function collectCapability() {
-    if (typeof CAR_CAPABILITY === "undefined" || typeof CAR_CAPABILITY.measure !== "function") {
-      return { skipped: true };
-    }
-    const c = CAR_CAPABILITY.measure({ force: true });
+  function collectLongBench() {
+    if (typeof LONG_BENCH === "undefined") return { skipped: true };
+    const acc = LONG_BENCH.accelTest({ distM: 75, maxSecs: 10.0 });
+    const brk = LONG_BENCH.brakeTest({ vStartKmh: 100, pedal: 0.95, maxSecs: 7.0 });
+    const sweep = LONG_BENCH.brakeBiasSweep({ vStartKmh: 100, pedal: 0.95 });
+    return _formatLongSection(acc, brk, sweep);
+  }
+
+  function _formatCapSection(c) {
+    if (!c) return { skipped: true };
     return {
       source: c.source,
       ayMaxG: fin(c.ay0),
@@ -483,6 +491,13 @@
         return cs;
       })()
     };
+  }
+
+  function collectCapability() {
+    if (typeof CAR_CAPABILITY === "undefined" || typeof CAR_CAPABILITY.measure !== "function") {
+      return { skipped: true };
+    }
+    return _formatCapSection(CAR_CAPABILITY.measure({ force: true }));
   }
 
   /* --------------------------------------------------------------------------
@@ -1019,21 +1034,67 @@
       await _tick();
       report.staticKC = collectStaticKC();
 
-      reportProgress(28, "3/8 运行垂向平顺性与扫频模态台架...");
-      await _tick();
-      report.ride = collectRideBench();
+      let workerHandled = false;
+      const canWorkers = (o.useWorkers !== false && typeof LABSUS_WORKERS !== "undefined" &&
+        LABSUS_WORKERS && typeof compileVehicleSnapshot === "function");
+      if (canWorkers) {
+        try {
+          reportProgress(32, "3~6/8 多核 Workers 并行运行 Ride / Lat / Long / Capability...");
+          await _tick();
+          const simSnap = compileVehicleSnapshot(S, (typeof SIM !== "undefined" ? SIM : {}));
+          const tasks = [
+            { type: "runRideBench", snapshot: simSnap, test: "step", opts: { ampMm: 5, dur: 2.5 } },
+            { type: "runRideBench", snapshot: simSnap, test: "sweep", opts: { ampMm: 2, cycles: 5 } },
+            { type: "runRideBench", snapshot: simSnap, test: "impulse", opts: { ampMm: 10, dur: 1.8 } },
+            { type: "runRideBench", snapshot: simSnap, test: "random", opts: { isoClass: "C", speedMs: 16.7, dur: 6.0 } },
+            { type: "runRideBench", snapshot: simSnap, test: "freedecay", opts: { dur: 3.0, over: { zeroDamping: true } } },
+            { type: "runLatBench", snapshot: simSnap, method: "steadyCircle", opts: { speed: 14, steerDeg: 5, dur: 5.0 } },
+            { type: "runLatBench", snapshot: simSnap, method: "rollGradient", opts: { speeds: [8, 10, 12, 14, 16] } },
+            { type: "runLatBench", snapshot: simSnap, method: "steerStep", opts: { speed: 16, steerDeg: 4, dur: 2.5 } },
+            { type: "runLatBench", snapshot: simSnap, method: "analytic", opts: {} },
+            { type: "runLongBench", snapshot: simSnap, method: "accelTest", opts: { distM: 75, maxSecs: 10.0 } },
+            { type: "runLongBench", snapshot: simSnap, method: "brakeTest", opts: { vStartKmh: 100, pedal: 0.95, maxSecs: 7.0 } },
+            { type: "runLongBench", snapshot: simSnap, method: "brakeBiasSweep", opts: { vStartKmh: 100, pedal: 0.95 } },
+            { type: "measureCapability", snapshot: simSnap, quick: false, force: true }
+          ];
+          const resArr = await LABSUS_WORKERS.runBatch(tasks);
+          let trackLim = null;
+          if (typeof COMPARE !== "undefined" && typeof COMPARE.trackLimit === "function") {
+            try { const tl = COMPARE.trackLimit({}); trackLim = tl ? tl.metrics : null; } catch (e) {}
+          }
+          report.ride = _formatRideSection(resArr[0], resArr[1], resArr[2], resArr[3], resArr[4]);
+          report.lateral = _formatLatSection(resArr[5], resArr[6], resArr[7], resArr[8], trackLim);
+          report.longitudinal = _formatLongSection(resArr[9], resArr[10], resArr[11]);
+          const capWrap = resArr[12];
+          if (capWrap && capWrap.cap) {
+            if (typeof CAR_CAPABILITY !== "undefined" && typeof CAR_CAPABILITY.forPath === "function") {
+              CAR_CAPABILITY.forPath({ cap: capWrap.cap, S });
+            }
+            report.capability = _formatCapSection(capWrap.cap);
+            workerHandled = true;
+          }
+        } catch (e) {
+          workerHandled = false;
+        }
+      }
 
-      reportProgress(44, "4/8 运行横向稳态定圆与侧倾梯度台架...");
-      await _tick();
-      report.lateral = collectLatBench();
+      if (!workerHandled) {
+        reportProgress(28, "3/8 运行垂向平顺性与扫频模态台架...");
+        await _tick();
+        report.ride = collectRideBench();
 
-      reportProgress(58, "5/8 运行纵向加减速与制动力分配扫描...");
-      await _tick();
-      report.longitudinal = collectLongBench();
+        reportProgress(44, "4/8 运行横向稳态定圆与侧倾梯度台架...");
+        await _tick();
+        report.lateral = collectLatBench();
 
-      reportProgress(70, "6/8 测绘整车 G-G 动力学极限包络...");
-      await _tick();
-      report.capability = collectCapability();
+        reportProgress(58, "5/8 运行纵向加减速与制动力分配扫描...");
+        await _tick();
+        report.longitudinal = collectLongBench();
+
+        reportProgress(70, "6/8 测绘整车 G-G 动力学极限包络...");
+        await _tick();
+        report.capability = collectCapability();
+      }
 
       if (o.includeFsae && !_cancelFlag) {
         reportProgress(80, "7/8 跑通 FSAE 三项动态赛（75m 加速 / 八字绕环 / 单圈赛）...");

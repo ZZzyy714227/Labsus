@@ -56,7 +56,12 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class CoordinateConvention:
-    """嵌入每个 ChassisDesign 元数据，声明该方案数值所遵循的坐标与符号约定。"""
+    """声明底盘硬点与定位角数值所遵循的坐标与符号约定。
+
+    Phase D（2026-11-27）起收口双轨约定：
+    - `V3_PRODUCTION_CONVENTION` 为全链路生产真源：X=外侧(+outboard)、Y=向前(+forward)、Z=向上(+up)；
+    - `V1_FROZEN_CONVENTION`（别名 `DEFAULT_CONVENTION`）仅留给 `src/legacy/` 历史冻结基线使用。
+    """
 
     x_axis: str = "forward"
     y_axis: str = "right"
@@ -72,7 +77,43 @@ class CoordinateConvention:
     spec_revision: str = "v1-p2-0"
 
 
-DEFAULT_CONVENTION = CoordinateConvention()
+V1_FROZEN_CONVENTION = CoordinateConvention()
+DEFAULT_CONVENTION = V1_FROZEN_CONVENTION
+
+V3_PRODUCTION_CONVENTION = CoordinateConvention(
+    x_axis="outboard",
+    y_axis="forward",
+    z_axis="up",
+    origin="axle_center_ground",
+    camber_positive="top_out",
+    toe_positive="toe_in_positive",
+    kpi_positive="axis_top_inboard",
+    caster_positive="axis_top_rearward",
+    scrub_definition="contact_outboard_of_kingpin_positive",
+    trail_definition="kingpin_ground_ahead_of_contact_positive",
+    rack_positive="rack_toward_outboard_right",
+    spec_revision="v3-production",
+)
+
+
+def production_convention_dict() -> dict[str, str]:
+    """返回生产主线（X=外侧, Y=向前, Z=向上）坐标与符号约定字典。"""
+    c = V3_PRODUCTION_CONVENTION
+    return {
+        "x_axis": c.x_axis,
+        "y_axis": c.y_axis,
+        "z_axis": c.z_axis,
+        "origin": c.origin,
+        "camber_positive": c.camber_positive,
+        "toe_positive": c.toe_positive,
+        "kpi_positive": c.kpi_positive,
+        "caster_positive": c.caster_positive,
+        "scrub_definition": c.scrub_definition,
+        "trail_definition": c.trail_definition,
+        "rack_positive": c.rack_positive,
+        "spec_revision": c.spec_revision,
+        "legacy_frozen_revision": V1_FROZEN_CONVENTION.spec_revision,
+    }
 
 # 已知规范问题登记真源在模块 docstring（K-1..K-4，全部已关闭）。
 # 旧版此处有 KNOWN_ISSUES=("K-4",) 常量：无任何消费方，且 K-4 已关闭，

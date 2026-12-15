@@ -96,6 +96,8 @@ NODE_SUITES = (
     "test_phase3_physics_fidelity.js",
     # Phase 4（2026-11-25）：K3 双轴差速/遥测分布进 AI/耦合 brk_f 寻优/分轴胎配方/制动与外倾柔度。
     "test_phase4_telemetry_tire_comp.js",
+    # Phase A1（2026-11-26）：无状态 VehicleSnapshot / 独立 POWERTRAIN.create() / 原生 ESM + Worker Pool 逐位对拍。
+    "test_snapshot_workers.js",
     # P1-1：physics_audit 57 项进回归。实测物理结果逐位确定，只有性能计时浮动，
     # 故以 --ci 模式跳过 2 项环境敏感的性能阈值断言（见该文件头部说明）。
     "physics_audit.js",

@@ -1208,3 +1208,4 @@ function bindCircuitStageCamAndLight() {
   }
 }
 
+if (typeof globalThis !== "undefined" && this !== globalThis) Object.assign(globalThis, { /* @esm-globals */ CIRCUIT_STAGE, updateCircuitPanelLayout, toggleCircuitPanel, setCircuitTelemetryTab, setCircuitAggressiveness, switchCircuitVehicle, initCircuitStageEvents, renderCircuitTelemetry, openCircuitStage, closeCircuitStage, respawnCircuitVehicle, trackLimitsAndLaps, circuitStageLoop, bindCircuitStageCamAndLight });

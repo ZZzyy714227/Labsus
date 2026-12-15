@@ -334,3 +334,4 @@ function drawPlots(){
   if(uc)plotUsCurve(uc);
 }
 
+if (typeof globalThis !== "undefined" && this !== globalThis) Object.assign(globalThis, { /* @esm-globals */ plotXYMulti, fitAll, updateReadouts, plotXYOverlay, kcMeasuredRMS, plotUsCurve, drawPlots });

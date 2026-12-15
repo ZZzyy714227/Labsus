@@ -76,3 +76,16 @@ def test_legacy_modules_are_importable_and_unreachable_from_api():
     for p in (SRC / "api").rglob("*.py"):
         text = p.read_text(encoding="utf-8")
         assert "legacy" not in text, f"{p.name} 提及 legacy：冻结线不得进入 API 层"
+
+
+
+def test_legacy_kinematics_jacking_formula():
+    """V1 历史冻结层 kinematics.jacking：F_jack = Fy·2·z_RC/T；负 RC 下拉；退化输入状态机。"""
+    from src.legacy.kinematics import jacking
+
+    r = jacking(fy_sprung_n=5000.0, rc_h_mm=50.0, track_mm=1600.0)
+    assert r.status == "VALID" and abs(r.value - 5000.0 * 100.0 / 1600.0) < 1e-9
+    r_neg = jacking(fy_sprung_n=5000.0, rc_h_mm=-20.0, track_mm=1600.0)
+    assert r_neg.status == "VALID" and r_neg.value < 0.0
+    assert jacking(5000.0, 50.0, 0.0).status == "SOLVER_FAILED"
+    assert jacking(5000.0, float("nan"), 1600.0).status == "NOT_APPLICABLE"

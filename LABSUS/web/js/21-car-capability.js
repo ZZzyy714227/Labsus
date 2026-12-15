@@ -172,46 +172,86 @@ const CAR_CAPABILITY = (function () {
    *   拿不到时才退回内部简化实现。
    *   实测（formula）：13 m/s 峰值 1.083 g、17 m/s 峰值 1.141 g —— 取高者。
    *   注：用户口头引用的 "0.860 g" 是**5° 转向那一点**的读数，不是峰值。 */
-  function measureLateral(Ctor, S, dt, quick) {
-    const LB = (typeof window !== 'undefined' && window.LAT_BENCH)
-      ? window.LAT_BENCH
-      : ((typeof LAT_BENCH !== 'undefined') ? LAT_BENCH : null);
+  function measureLateral(Ctor, cfgArg, simArg, snapArg, dt, quick) {
+    /* 2026-11-29 修复：多涂装/自定义动力（_ptSpec）或 snapshot 隔离工况下，LAT_BENCH.steadyCircle
+       从 u=0 起步 + 每步强制 state.u=u0 + 固定 0.5 油门，会造成后驱高扭车原地甩尾打转（5.2g 假峰值）
+       与前驱开放差速/混动（如竞速绿 THS）单轮空转（κ>1.5 → 0.49g 假低值、Chaos 113s 慢圈）。
+       因此：无自定义动力且非 snapshot 时优先沿用 LAT_BENCH（守住 FSAE/GT3 标定锚），并加失控边界拦截；
+       存在 _ptSpec / snapshot 或 LAT_BENCH 越界时，采用 u0 初速 + 滑移抑制 + |β|<14° 过滤的 steady_u0。 */
+    const ptMod = (typeof POWERTRAIN !== 'undefined' && POWERTRAIN) ? POWERTRAIN : null;
+    const rawPt = (snapArg && snapArg.ptSpec) || (cfgArg && cfgArg._ptSpec) || (ptMod && ptMod.spec) || null;
+    const isDefaultPt = !rawPt || (rawPt.architecture === 'ice' && rawPt.drive === 'awd_fixed'
+      && !rawPt.motorF && !rawPt.motorR && !rawPt.battery
+      && (!rawPt.diff || !rawPt.diff.type || rawPt.diff.type === 'open')
+      && (!rawPt.gearbox || !Array.isArray(rawPt.gearbox.ratios) || (rawPt.gearbox.ratios.length <= 1 && (rawPt.gearbox.finalDrive || 1) === 1))
+      && (!rawPt.ice || (Array.isArray(rawPt.ice.map) && rawPt.ice.map.length > 0 && rawPt.ice.map.every(p => Math.abs(p[1] - rawPt.ice.map[0][1]) < 1e-6))));
+    const hasCustomPt = !isDefaultPt;
+    const LB = (typeof LAT_BENCH !== 'undefined') ? LAT_BENCH
+      : ((typeof window !== 'undefined' && window.LAT_BENCH) ? window.LAT_BENCH : null);
 
-    if (LB && typeof LB.steadyCircle === 'function') {
+    if (!hasCustomPt && LB && typeof LB.steadyCircle === 'function') {
       let best = 0, bestAt = null;
-      /* quick：Chaos 六车按车测量用（2 个转向角代替 4 个，耗时减半，峰值误差 <2%）。 */
       const steers = quick ? [9, 13] : [7, 9, 11, 13];
       for (const speed of [16]) {
         for (const st of steers) {
-          const r = LB.steadyCircle({ speed: speed, steerDeg: st, dur: 6, avgSecs: 2 });
+          const r = LB.steadyCircle({
+            snapshot: snapArg || undefined,
+            S: cfgArg,
+            SIM: simArg,
+            speed: speed, steerDeg: st, dur: 6, avgSecs: 2
+          });
           const ayG = r && r.metrics ? r.metrics.ayG : NaN;
-          if (isFinite(ayG) && ayG > best) { best = ayG; bestAt = { u0: speed, st: st, ayG: ayG }; }
+          if (isFinite(ayG) && ayG > 0.6 && ayG < 2.4 && ayG > best) {
+            best = ayG; bestAt = { u0: speed, st: st, ayG: ayG };
+          }
         }
       }
       if (best > 0) return { ay0: best, at: bestAt, via: 'LAT_BENCH' };
     }
 
-    /* 兜底：内部简化扫角（无 LAT_BENCH 时） */
     let best = 0, bestAt = null;
-    for (const u0 of [13, 16]) {
-      for (const st of (quick ? [9, 13] : [7, 9, 11, 13])) {
-        const car = new Ctor(S, SIMref(), u0);
-        const n = Math.round(6.0 / dt);
-        let sum = 0, cnt = 0;
-        for (let i = 0; i < n; i++) {
-          const thr = Math.max(0, Math.min(1, 0.5 + 0.15 * (u0 - car.state.u)));
-          car.step({ steer: st, throttle: thr, brake: 0, drs: false }, ENV_FLAT, dt);
-          if (i >= n * 0.6) {
-            const ay = Math.abs(car.state.u * car.state.r);
-            if (isFinite(ay)) { sum += ay; cnt++; }
-          }
+    let fallbackBest = 0, fallbackAt = null;
+    const u0 = 16;
+    const steers = quick ? [8.5, 11, 13] : [6, 8.5, 11, 13];
+    const durSec = quick ? 3.8 : 4.6;
+    const nSettle = Math.round(0.4 / dt);
+    const n = Math.round(durSec / dt);
+    const iStart = Math.round(n * 0.55);
+    for (const st of steers) {
+      const car = snapArg ? new Ctor(snapArg, u0) : new Ctor(cfgArg, simArg, u0);
+      for (let i = 0; i < nSettle; i++) {
+        car.step({ steer: 0, throttle: 0.05, brake: 0, drs: false }, ENV_FLAT, dt);
+      }
+      let sumAy = 0, sumBeta = 0, cnt = 0;
+      for (let i = 0; i < n; i++) {
+        const err = u0 - car.state.u;
+        const tel = car.telemetry;
+        const kp = (tel && tel.kappa)
+          ? Math.max(tel.kappa.FL || 0, tel.kappa.FR || 0, tel.kappa.RL || 0, tel.kappa.RR || 0)
+          : 0;
+        let thr = Math.max(0, Math.min(0.45, 0.08 + 0.14 * err));
+        if (kp > 0.12) thr *= Math.max(0.15, 1.0 - (kp - 0.12) * 5.0);
+        const brk = err < -0.5 ? Math.min(0.35, -0.08 * err) : 0;
+        car.step({ steer: st, throttle: thr, brake: brk, drs: false }, ENV_FLAT, dt);
+        if (i >= iStart) {
+          const ay = Math.abs(car.state.u * car.state.r);
+          const betaDeg = Math.abs(Math.atan2(car.state.v, Math.max(1.0, car.state.u)) * 180 / Math.PI);
+          if (isFinite(ay) && isFinite(betaDeg)) { sumAy += ay; sumBeta += betaDeg; cnt++; }
         }
-        if (!cnt) continue;
-        const ay = sum / cnt;
-        if (ay > best) { best = ay; bestAt = { u0, st, ayG: ay / G }; }
+      }
+      if (!cnt) continue;
+      const ayG = (sumAy / cnt) / G;
+      const betaAvg = sumBeta / cnt;
+      if (betaAvg < 14.0 && ayG > best) {
+        best = ayG;
+        bestAt = { u0: u0, st: st, ayG: ayG, betaDeg: betaAvg };
+      } else if (ayG > fallbackBest) {
+        fallbackBest = ayG;
+        fallbackAt = { u0: u0, st: st, ayG: ayG, betaDeg: betaAvg };
       }
     }
-    return { ay0: best / G, at: bestAt, via: 'internal' };
+    if (best > 0) return { ay0: best, at: bestAt, via: 'steady_u0' };
+    return { ay0: fallbackBest || 0.85, at: fallbackAt, via: 'steady_u0_fallback' };
   }
 
   /** 直线制动：全力踩刹车，取稳定窗内的平均减速度 */
@@ -221,9 +261,9 @@ const CAR_CAPABILITY = (function () {
    * 用**解析气动增益**外推高速——实测该外推高估 16%（gt3 @70 m/s：预测 15.6，
    * 实车 13.4 m/s²）。后果：剖面以为高速刹得住，实跑刹不住 ⇒ 长直末端冲出赛道
    * （实测第 2 圈 T1 处侧偏 78.5°）。改为与加速同理的**多点实测分段线性插值**。 */
-  function measureBrake(Ctor, S, dt, quick) {
+  function measureBrake(Ctor, cfgArg, simArg, snapArg, dt, quick) {
     const at = (u0) => {
-      const car = new Ctor(S, SIMref(), u0);
+      const car = snapArg ? new Ctor(snapArg, u0) : new Ctor(cfgArg, simArg, u0);
       const nSettle = Math.round(0.4 / dt);
       for (let i = 0; i < nSettle; i++) car.step(CTRL_ZERO, ENV_FLAT, dt);
       const n = Math.round(1.2 / dt);
@@ -252,14 +292,19 @@ const CAR_CAPABILITY = (function () {
    * 实测偏差很大（剖面假设 4.33 m/s²，实跑 ~2.7），导致包络在直道上过分乐观。
    * 现改为在 10 / 25 / 40 / 60 m/s 四点实测，`accel(v)` 用**分段线性插值**，
    * 超出范围按端点外推（低速用首段斜率、高速用末段斜率，且不为负）。 */
-  function measureAccel(Ctor, S, dt, quick) {
+  function measureAccel(Ctor, cfgArg, simArg, snapArg, dt, quick) {
     const at = (u0, secs) => {
-      const car = new Ctor(S, SIMref(), u0);
+      const car = snapArg ? new Ctor(snapArg, u0) : new Ctor(cfgArg, simArg, u0);
       const n = Math.round(secs / dt);
       const uA = car.state.u;
       let ok = true;
       for (let i = 0; i < n; i++) {
-        car.step({ steer: 0, throttle: 1, brake: 0, drs: false }, ENV_FLAT, dt);
+        const tel = car.telemetry;
+        const kp = (tel && tel.kappa)
+          ? Math.max(tel.kappa.FL || 0, tel.kappa.FR || 0, tel.kappa.RL || 0, tel.kappa.RR || 0)
+          : 0;
+        const thr = kp > 0.22 ? Math.max(0.45, 1.0 - (kp - 0.22) * 3.0) : 1.0;
+        car.step({ steer: 0, throttle: thr, brake: 0, drs: false }, ENV_FLAT, dt);
         if (!isFinite(car.state.u)) { ok = false; break; }
       }
       return ok ? (car.state.u - uA) / secs : NaN;
@@ -267,7 +312,12 @@ const CAR_CAPABILITY = (function () {
     const pts = [];
     for (const u0 of (quick ? [10, 35, 60] : [10, 25, 40, 60])) {
       const a = at(u0, 1.8);
-      if (isFinite(a) && a > 0.05) pts.push({ v: u0, a: a });
+      if (isFinite(a) && a > 0.05) {
+        pts.push({ v: u0, a: a });
+      } else if (isFinite(a) && a > -2.5 && pts.length > 0 && u0 > pts[pts.length - 1].v) {
+        // Record top-speed drag/rev-limit taper point instead of extrapolating low-speed acceleration flatly
+        pts.push({ v: u0, a: 0.08 });
+      }
     }
     if (!pts.length) return { pts: [{ v: 10, a: 1.0 }], acc0: 1.0, accHi: 0, vHi: 42 };
     pts.sort((p, q) => p.v - q.v);
@@ -320,9 +370,12 @@ const CAR_CAPABILITY = (function () {
   function measure(opts) {
     const o = opts || {};
     const Ctor = V();
-    const S = o.S || Sref();
-    if (!Ctor || !S || !S.front) return null;
-    const key = cfgKey(S) + (o.quick ? '|q' : '');
+    const snapIn = (o.snapshot && o.snapshot._isSnapshot === true) ? o.snapshot
+      : ((o.S && o.S['_isSnapshot'] === true) ? o.S : null);
+    const cfgObj = snapIn ? snapIn.S : (o.S || Sref());
+    const simArg = snapIn ? (snapIn.SIM || {}) : (o.SIM || SIMref());
+    if (!Ctor || !cfgObj || !cfgObj.front) return null;
+    const key = cfgKey(cfgObj) + (o.quick ? '|q' : '');
     if (!o.force) {
       const hit = _cacheMap.get(key);
       if (hit) { _cache = hit; _cacheKey = key; return _cache; }
@@ -330,24 +383,13 @@ const CAR_CAPABILITY = (function () {
 
     const dt = o.dt || 0.002;
     const quick = !!o.quick;
-    /* 每车测量时 15-DOF 构造器会把 S._ptSpec 写进全局 POWERTRAIN.spec；
-       测完恢复，避免 Chaos 六车按车测量时互相污染。 */
-    const _pt = (typeof POWERTRAIN !== 'undefined' && POWERTRAIN) ? POWERTRAIN : null;
-    const _pt0 = _pt ? _pt.spec : undefined;
-    let lat, brk, acc;
-    try {
-      lat = measureLateral(Ctor, S, dt, quick);
-      brk = measureBrake(Ctor, S, dt, quick);
-      acc = measureAccel(Ctor, S, dt, quick);
-    } finally {
-      try { if (_pt) _pt.spec = _pt0; } catch (e) { /* ignore */ }
-    }
-    /* 质量口径与内核一致（`10b`: this.m = max(150, S_config.mTotal || 1000)）。
-       ⚠ 2026-11-20 修正：早期取 `S.m`（预设里根本没有这个字段）⇒ 恒回落 235 kg，
-       于是气动增益 `1 + F_down/W` 对 gt3 被放大 5 倍（W 本该 12.3 kN 却按 2.3 kN 算），
-       实测 gt3 加速极限在 50 m/s 处谎报 4.39 m/s²（真值 ~2.2）。 */
+    const snapUse = snapIn || (typeof Ctor.compileSnapshot === 'function' ? Ctor.compileSnapshot(cfgObj, simArg) : null);
+    const lat = measureLateral(Ctor, cfgObj, simArg, snapUse, dt, quick);
+    const brk = measureBrake(Ctor, cfgObj, simArg, snapUse, dt, quick);
+    const acc = measureAccel(Ctor, cfgObj, simArg, snapUse, dt, quick);
+
     const m = Math.max(150,
-      (typeof S.mTotal === 'number' && S.mTotal > 0) ? S.mTotal : 1000);
+      (typeof cfgObj.mTotal === 'number' && cfgObj.mTotal > 0) ? cfgObj.mTotal : 1000);
     const W = m * G;
 
     _cache = {
@@ -364,16 +406,27 @@ const CAR_CAPABILITY = (function () {
 
   /**
    * 给 CircuitPath 用的封装：返回 v 相关的三个极限函数。
+   * 支持传入 Worker 预计算好的 `o.cap`（跳过主线程重复测算，并写回缓存）。
    * @returns {{source:string, lateral:function, brake:function, accel:function, cap:object}|null}
    */
   function forPath(opts) {
     const o = opts || {};
-    const cap = measure(o);
+    const snapIn = (o.snapshot && o.snapshot._isSnapshot === true) ? o.snapshot
+      : ((o.S && o.S['_isSnapshot'] === true) ? o.S : null);
+    const cfgObj = snapIn ? snapIn.S : (o.S || Sref() || {});
+    let cap = o.cap || null;
+    if (cap && cap.source === 'car' && cfgObj && cfgObj.front) {
+      const key = cfgKey(cfgObj) + (o.quick ? '|q' : '');
+      _cache = cap;
+      _cacheKey = key;
+      _cacheMap.set(key, cap);
+    } else {
+      cap = measure(o);
+    }
     if (!cap) return null;
-    const S = o.S || Sref() || {};
     const W = cap.W || 1;
     // Load-sensitivity compressed aero grip gain (matches full 15-DOF steady circle across GT3 & high-downforce EV/Formula)
-    const latGain = (v) => Math.pow(1.0 + aeroDown(S, Math.max(0, v || 0)) / W, 0.72);
+    const latGain = (v) => Math.pow(1.0 + aeroDown(cfgObj, Math.max(0, v || 0)) / W, 0.72);
     return {
       source: 'car',
       cap: cap,
@@ -396,8 +449,10 @@ const CAR_CAPABILITY = (function () {
     peek: peek,
     _aeroDown: aeroDown,
     /** 2026-11-26：配置指纹（测试/诊断用）。能力表缓存是否失效由它决定。
-     *  可选传入某台车的配置 `S`（Chaos 方案 A 按车测量用）。 */
-    _cfgKey: (s) => cfgKey(s || Sref() || {})
+     *  可选传入某台车的配置 `cfg`（Chaos 方案 A 按车测量用）。 */
+    _cfgKey: (s) => cfgKey((s && s._isSnapshot && s.S) ? s.S : (s || Sref() || {}))
   };
 })();
+if (typeof globalThis !== 'undefined') globalThis.CAR_CAPABILITY = CAR_CAPABILITY;
 if (typeof window !== 'undefined') window.CAR_CAPABILITY = CAR_CAPABILITY;
+if (typeof globalThis !== "undefined" && this !== globalThis) Object.assign(globalThis, { /* @esm-globals */ CAR_CAPABILITY });

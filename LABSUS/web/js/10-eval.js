@@ -709,3 +709,4 @@ function drawRadarChart(scores){
   }
 }
 
+if (typeof globalThis !== "undefined" && this !== globalThis) Object.assign(globalThis, { /* @esm-globals */ applyTheme, EVAL_BENCHMARKS, getEvalBenchmarks, calculateEvaluationData, openSuspensionEvaluation, exportDesignReport, drawRadarChart });

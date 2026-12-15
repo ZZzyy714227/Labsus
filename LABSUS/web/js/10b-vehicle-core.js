@@ -64,6 +64,10 @@ class UniversalAutoPilot {
     this._brkObsGain = 0.98;
     this._latObsGain = 1.00;
     this._airTime = 0;
+    this._avoidDelta = 0;
+    this._avoidRateS = 0;
+    this._avoidSpeedCap = Infinity;
+    this._avoidDistS = 999;
     this.Scfg = S_config; // P2a：DRS 速度阈值等 qs 标定由 pilot 回读整车配置
   }
 
@@ -105,6 +109,10 @@ class UniversalAutoPilot {
     this._brkObsGain = 0.98;
     this._latObsGain = 1.00;
     this._airTime = 0;
+    this._avoidDelta = 0;
+    this._avoidRateS = 0;
+    this._avoidSpeedCap = Infinity;
+    this._avoidDistS = 999;
   }
 
   _inferDriverMode() {
@@ -175,7 +183,8 @@ class UniversalAutoPilot {
       return 1.0;
     };
 
-    const obsScale = Math.max(0.72, Math.min(1.05, this._brkObsGain || 0.98));
+    const _isChaosP = !!(p && p.eventType === "chaos");
+    const obsScale = Math.max(_isChaosP ? 0.90 : 0.72, Math.min(1.05, this._brkObsGain || 0.98));
     const aggrBrakeBoost = 0.96 + 0.06 * ((aggr - 0.75) / 0.30);
     const brkEff = caps.aBrkPure * obsScale * Math.max(0.90, Math.min(1.04, aggrBrakeBoost));
 
@@ -185,8 +194,7 @@ class UniversalAutoPilot {
     }
 
     const N = pts.length;
-    const _isChaosP = !!(p && p.eventType === "chaos");
-    const _latFloorP = _isChaosP ? 0.65 : 0.80;
+    const _latFloorP = _isChaosP ? 0.90 : 0.80;
     const _vLocRaw = (typeof target.targetSpeed === "number" && isFinite(target.targetSpeed)) ? target.targetSpeed : 20;
     const _locK = Math.abs(target.targetCurvature || 0);
     const _latCornerMult = Math.sqrt(Math.max(_latFloorP, Math.min(1.01, this._latObsGain || 1.00)));
@@ -232,7 +240,7 @@ class UniversalAutoPilot {
     const muPlanRef = caps.muRefScale;
     const muB = caps.capFn ? Math.sqrt(muPlanRef) : 1.0;
     const muL = caps.capFn ? muPlanRef : 1.0;
-    const latObs = Math.max(_isChaosP ? 0.65 : 0.78, Math.min(1.02, this._latObsGain || 1.00));
+    const latObs = Math.max(_isChaosP ? 0.90 : 0.78, Math.min(1.02, this._latObsGain || 1.00));
 
     /* 2026-11-26（P0 视距修复，高速专用）：视距上限不再固定 280 点，但只在
        u>55 m/s（~198 km/h）时按"真实制动距离/真实点距"换算放宽——中低速下
@@ -291,24 +299,193 @@ class UniversalAutoPilot {
       k += (k < 18) ? 1 : (k < 65 ? 3 : 6);
     }
 
+    if (this._avoidSpeedCap < Infinity && this._avoidDistS >= 1.5 && u > this._avoidSpeedCap + 0.25) {
+      const sEffObs = Math.max(2.0, this._avoidDistS - reactDist);
+      const vMidObs = 0.5 * (u + this._avoidSpeedCap);
+      const aBrkObs = Math.max(4.5, caps.brkFn(vMidObs) * muB) * obsScale * aggrB;
+      const longFacObs = Math.sqrt(Math.max(0.14, 1.0 - Math.min(0.88, latUtilNow) * Math.min(0.88, latUtilNow)));
+      const aReqObs = (u * u - this._avoidSpeedCap * this._avoidSpeedCap) / (2.0 * sEffObs);
+      const rPureObs = aReqObs / aBrkObs;
+      const rCombObs = rPureObs / longFacObs;
+      if (rCombObs > ratioComb) ratioComb = rCombObs;
+      if (rPureObs > ratioPure) ratioPure = rPureObs;
+      if (this._avoidSpeedCap < minAllow) { minAllow = this._avoidSpeedCap; sMinAllow = this._avoidDistS; }
+    }
+
     const isStraightAccelRamp = (_locK < 0.004 && vMaxWindow > _vLocRaw + 0.35);
     const vTopCeiling = (p && typeof p.vTopVeh === "number" && isFinite(p.vTopVeh)) ? p.vTopVeh : 100.0;
     const isPlateauCeil = !isStraightAccelRamp && (_vLocRaw > 35.0 && _locK < 0.004 && _vLocRaw >= Math.min(vTopCeiling * 0.97, 50.0));
     return { ratioComb, ratioPure, minAllow, sMinAllow, vLocalAllow, isPlateauCeil, isStraightAccelRamp };
   }
 
-  drive(state, dt) {
+  /** Smooth visual-horizon avoidance ONLY for visible blocking obstacles (gates / blockers). */
+  _planDynamicAvoidance(target, u, dtStep, dynCtx) {
+    const hasPathHazards = !!(this.path && typeof this.path.getDynamicHazards === "function");
+    if (!hasPathHazards) {
+      this._avoidDelta = 0;
+      this._avoidRateS = 0;
+      this._avoidSpeedCap = Infinity;
+      this._avoidDistS = 999;
+      return { avoidDelta: 0, avoidHeadingBias: 0, avoidCurvBias: 0, speedCap: Infinity, distS: 999, active: false };
+    }
+    const simTime = (dynCtx && typeof dynCtx.simTime === "number" && isFinite(dynCtx.simTime)) ? dynCtx.simTime : 0;
+    const isChaosHz = !!(this.path && this.path.eventType === "chaos");
+    const lookDist = isChaosHz ? Math.max(30.0, Math.min(44.0, u * 1.05)) : Math.max(26.0, Math.min(40.0, u * 1.25));
+    const rawHaz = this.path.getDynamicHazards(target.s || 0, simTime, u, lookDist) || [];
+
+    let dNominal = 0;
+    if (target.refX !== undefined && target.x !== undefined && target.nx !== undefined) {
+      dNominal = (target.refX - target.x) * target.nx + (target.refY - target.y) * target.ny;
+    }
+    const dCarNow = (typeof target.crossTrackError === "number" && isFinite(target.crossTrackError)) ? target.crossTrackError : dNominal;
+    const hw = (typeof target.halfWidth === "number" && isFinite(target.halfWidth)) ? target.halfWidth : 4.7;
+    const safeHw = Math.max(1.2, hw - (isChaosHz ? 1.50 : 0.90)); // Keep car outer edges strictly inside road boundaries
+    const carHalfW = Math.max(0.65, Math.min(1.05, ((this.Scfg && this.Scfg.front && this.Scfg.front.hp && this.Scfg.front.hp.WC)
+      ? Math.abs(this.Scfg.front.hp.WC[0]) / 1000 + 0.14 : 0.74)));
+    const prevDelta = this._avoidDelta || 0;
+    const prevTargetD = (this._avoidActive && typeof this._avoidTargetD === "number" && isFinite(this._avoidTargetD))
+      ? this._avoidTargetD : dNominal;
+
+    // Find closest physical moving obstacle blocking the racing line at the obstacle's s (or current lateral corridor)
+    let blockHz = null;
+    let minBlockDs = 999;
+    let minHazardDs = 999;
+    let blockLineObs = dNominal;
+    for (let hi = 0; hi < rawHaz.length; hi++) {
+      const hz = rawHaz[hi];
+      if (hz.kind !== "transverse_gate" && hz.kind !== "moving_blocker") continue;
+      if (hz.ds < -2.4 || hz.ds > lookDist) continue;
+      if (hz.ds < minHazardDs) minHazardDs = Math.max(0, hz.ds);
+      const laneOff = (typeof this.laneOffsetM === "number" && isFinite(this.laneOffsetM)) ? this.laneOffsetM : 0;
+      const dLineObs = (typeof hz.refOffset === "number" && isFinite(hz.refOffset))
+        ? Math.max(-safeHw, Math.min(safeHw, hz.refOffset + laneOff))
+        : dNominal;
+      const reqClr = (hz.halfW || 1.0) + carHalfW + 0.34;
+      const trigClr = reqClr + (isChaosHz ? 0.42 : 0.10);
+      const dMid = hz.dPred;
+      const dSpread = hz.vd ? (hz.vd * 0.18) : 0;
+      const minGapPred = Math.min(Math.abs(dLineObs - dMid), Math.abs(dLineObs - (dMid + dSpread)), Math.abs(dLineObs - (dMid - dSpread)));
+      const hitPred = minGapPred < trigClr;
+      const hitPlan = this._avoidActive && (Math.abs(prevTargetD - hz.dPred) < trigClr);
+      const hitNow = (hz.ds < 20.0 && typeof hz.dNow === "number" && Math.abs(dCarNow - hz.dNow) < trigClr);
+      if ((hitPred || hitPlan || hitNow) && hz.ds < minBlockDs) {
+        minBlockDs = hz.ds;
+        blockHz = hz;
+        blockLineObs = dLineObs;
+      }
+    }
+
+    let tgtGoalD = dNominal;
+    let bestClr = Infinity;
+    let cornerDodgeCap = Infinity;
+    let immediateBlockCap = Infinity;
+
+    if (blockHz && !target.isSlalom) {
+      this._avoidActive = true;
+      const reqClr = (blockHz.halfW || 1.0) + carHalfW + 0.24;
+      const dObs = (blockHz.ds < 8.0 && typeof blockHz.dNow === "number")
+        ? (0.65 * blockHz.dNow + 0.35 * blockHz.dPred)
+        : blockHz.dPred;
+      const candL = Math.max(-safeHw, Math.min(safeHw, dObs - reqClr));
+      const candR = Math.max(-safeHw, Math.min(safeHw, dObs + reqClr));
+      const vdObs = blockHz.vd || 0;
+      const kObs = (typeof blockHz.refCurvature === "number" && isFinite(blockHz.refCurvature)) ? blockHz.refCurvature : 0;
+      const lockedSide = (this._avoidObsId === blockHz.id && this._avoidObsSide) ? this._avoidObsSide : 0;
+      const evalCand = (dC) => {
+        const clrSelf = Math.abs(dC - dObs) - reqClr;
+        const futureDObs = dObs + vdObs * 0.20;
+        const clrFuture = Math.abs(dC - futureDObs) - reqClr;
+        const minClr = Math.min(clrSelf, clrFuture);
+        const dev = Math.abs(dC - blockLineObs);
+        const devNow = Math.abs(dC - dCarNow);
+        const side = (dC >= dObs) ? 1 : -1;
+        // Prefer the wide-open half of the track over squeezing between barrier and guardrail
+        const clearRoom = Math.max(-1.0, safeHw - side * dObs - reqClr);
+        const roomBonus = -1.65 * clearRoom;
+        // Lock chosen side ONLY once committed within ds < 22m AND only if that side still clears
+        const hyst = (lockedSide && lockedSide === side && blockHz.ds < 22.0 && minClr > -0.15) ? -14.0 : 0.0;
+        const sweepPen = (vdObs * side > 0.25) ? 4.0 : 0.0;
+        const wallMarginPen = (Math.abs(dObs + side * reqClr) > safeHw + 0.05) ? 30.0 : 0.0;
+        const outPen = (Math.abs(kObs) > 0.025 && Math.sign(dC) !== Math.sign(-kObs)) ? 0.55 * dev : 0.0;
+        const edgePen = (minClr < 0) ? (-minClr * 120.0 + 50.0) : 0.0;
+        return { dC, side, clr: minClr, score: 0.55 * dev + 0.55 * devNow + roomBonus + outPen + edgePen + wallMarginPen + hyst + sweepPen };
+      };
+      const cands = [evalCand(candL), evalCand(candR)];
+      if (Math.abs(blockLineObs - dObs) >= reqClr && Math.abs(blockLineObs - (dObs + vdObs * 0.20)) >= reqClr) {
+        cands.push(evalCand(blockLineObs));
+      }
+      cands.sort((a, b) => a.score - b.score);
+      const pick = cands[0];
+      this._avoidObsId = blockHz.id;
+      this._avoidObsSide = pick.side;
+      bestClr = pick.clr;
+      tgtGoalD = Math.max(-safeHw, Math.min(safeHw, pick.dC));
+      const dodgeMag = Math.abs(pick.dC - blockLineObs);
+      if (isChaosHz && Math.abs(kObs) > 0.030 && dodgeMag > 1.5 && blockHz.ds > -0.5) {
+        cornerDodgeCap = 24.5;
+      }
+      if (isChaosHz && blockHz.ds > -0.5 && blockHz.ds < 22.0 && typeof blockHz.dNow === "number" && Math.abs(dCarNow - blockHz.dNow) < (reqClr + 0.15)) {
+        immediateBlockCap = 19.5;
+      }
+    } else if (Math.abs(prevTargetD - dNominal) < 0.08) {
+      this._avoidActive = false;
+      this._avoidObsId = null;
+      this._avoidObsSide = 0;
+    }
+
+    let nextTargetD = dNominal;
+    if (this._avoidActive) {
+      const rateTgt = blockHz ? (isChaosHz ? 3.8 : 4.2) : (isChaosHz ? 2.2 : 2.8);
+      nextTargetD = Math.max(-safeHw, Math.min(safeHw, prevTargetD + (tgtGoalD - prevTargetD) * Math.min(1.0, dtStep * rateTgt)));
+      this._avoidTargetD = nextTargetD;
+    } else {
+      this._avoidTargetD = dNominal;
+    }
+    const nextDelta = Math.max(-safeHw, Math.min(safeHw, nextTargetD)) - dNominal;
+    const dDeltaDt = (nextDelta - prevDelta) / Math.max(1e-4, dtStep);
+    const maxSlopeD = isChaosHz ? 0.075 : 0.09;
+    const dDeltaDs = Math.max(-maxSlopeD, Math.min(maxSlopeD, dDeltaDt / Math.max(6.0, u)));
+    this._avoidDelta = this._avoidActive ? nextDelta : 0;
+    this._avoidRateS = this._avoidActive ? dDeltaDs : 0;
+
+    // Trim speed only if directly pinched or taking a large off-line corner dodge
+    const pinchCap = (blockHz && bestClr < (isChaosHz ? -0.10 : -0.10) && minHazardDs < (isChaosHz ? 20.0 : 20.0)) ? (isChaosHz ? 19.5 : 20.0) : Infinity;
+    const speedCap = Math.min(pinchCap, cornerDodgeCap, immediateBlockCap);
+    this._avoidSpeedCap = speedCap;
+    this._avoidDistS = minHazardDs;
+
+    return {
+      avoidDelta: this._avoidDelta,
+      avoidHeadingBias: 0,
+      avoidCurvBias: 0,
+      speedCap,
+      distS: minHazardDs,
+      active: this._avoidActive || speedCap < Infinity
+    };
+  }
+
+  drive(state, dt, dynCtx) {
     if (!this.path || !this.active) return { steer: 0, throttle: 0, brake: 0, target: null };
     
     const u = Math.max(0.1, state.u || 0);
     const fx = state.X - this.a * Math.sin(state.psi);
     const fy = state.Y + this.a * Math.cos(state.psi);
     
-    const target = (this._hintObj !== undefined || this.laneOffsetM || this.branchPref)
-      ? this.path.getLookahead(fx, fy, u, undefined, this._hintObj, this.laneOffsetM || 0, this.branchPref || null)
+    const target = (this._hintObj !== undefined || this.laneOffsetM || (this.branchPref !== undefined && this.branchPref !== null))
+      ? this.path.getLookahead(fx, fy, u, undefined, this._hintObj, this.laneOffsetM || 0, this.branchPref)
       : this.path.getLookahead(fx, fy, u);
     
-    let e_heading = target.targetHeading - state.psi;
+    const _dtStep = (typeof dt === "number" && isFinite(dt) && dt > 0) ? Math.min(0.05, dt) : 0.016;
+    const _r = (typeof state.r === 'number' && isFinite(state.r)) ? state.r : 0;
+    const _vv = (typeof state.v === 'number' && isFinite(state.v)) ? state.v : 0;
+    const _beta = Math.atan2(_vv, Math.max(3.0, u));
+    const _dynActive = (Math.abs(_r) > 1e-4 || Math.abs(_beta) > 1e-4);
+
+    const avoidInfo = (_dynActive || dynCtx)
+      ? this._planDynamicAvoidance(target, u, _dtStep, dynCtx)
+      : { avoidDelta: 0, avoidHeadingBias: 0, avoidCurvBias: 0, speedCap: Infinity, distS: 999, active: false };
+
+    let e_heading = (target.targetHeading + avoidInfo.avoidHeadingBias) - state.psi;
     while (e_heading > Math.PI) e_heading -= 2 * Math.PI;
     while (e_heading < -Math.PI) e_heading += 2 * Math.PI;
     
@@ -322,69 +499,121 @@ class UniversalAutoPilot {
     } else {
       e_line = target.crossTrackError;
     }
+    const _isChaos = !!(this.path && this.path.eventType === "chaos");
+
+    // In Chaos FSC slalom, apply mild 0.8m preview strictly inside the cone array (never before sGateIn) so entry & exit track cleanly!
+    let slalomCutK = 1.0;
+    if (_isChaos && target.isSlalom && !avoidInfo.active) {
+      if (typeof this.path.getLookahead === "function" && target.s >= 594.0 && target.s <= 649.0) {
+        const leadSlM = 0.85;
+        const slPrev = (this._hintObj !== undefined || this.laneOffsetM || (this.branchPref !== undefined && this.branchPref !== null))
+          ? this.path.getLookahead(fx, fy, u, leadSlM, this._hintObj, this.laneOffsetM || 0, this.branchPref)
+          : this.path.getLookahead(fx, fy, u, leadSlM);
+        if (slPrev && slPrev.refX !== undefined) {
+          const slNx = slPrev.refNx !== undefined ? slPrev.refNx : slPrev.nx;
+          const slNy = slPrev.refNy !== undefined ? slPrev.refNy : slPrev.ny;
+          const slErr = (fx - slPrev.refX) * slNx + (fy - slPrev.refY) * slNy;
+          e_line = 0.70 * e_line + 0.30 * slErr;
+        }
+      }
+      slalomCutK = 0.98;
+    }
+
+    e_line -= avoidInfo.avoidDelta;
     let safe_ey = Math.max(-8.0, Math.min(8.0, e_line));
     this.last_line_error = e_line;
     
     const K_LAT_BASE = (typeof this.kLat === "number" && isFinite(this.kLat)) ? this.kLat : 1.8;
-    const _r = (typeof state.r === 'number' && isFinite(state.r)) ? state.r : 0;
-    const _vv = (typeof state.v === 'number' && isFinite(state.v)) ? state.v : 0;
-    const _beta = Math.atan2(_vv, Math.max(3.0, u));
-    const _dynActive = (Math.abs(_r) > 1e-4 || Math.abs(_beta) > 1e-4);
 
-    // Track prolonged airborne flight (>0.09s) vs brief bump hops
-    const _dtStep = (typeof dt === "number" && isFinite(dt) && dt > 0) ? Math.min(0.05, dt) : 0.016;
+    // Track true prolonged airborne flight (>0.09s) and brief landing settle
     if (this.eng && this.eng.telemetry && this.eng.telemetry.Fz) {
       const fz = this.eng.telemetry.Fz;
       const fzTotal = Math.max(0, fz.FL || 0) + Math.max(0, fz.FR || 0) + Math.max(0, fz.RL || 0) + Math.max(0, fz.RR || 0);
       const mg = Math.max(300, (this.eng.m || 1000) * 9.81);
-      if (fzTotal < 0.08 * mg) this._airTime = (this._airTime || 0) + _dtStep;
-      else this._airTime = 0;
+      if (fzTotal < 0.08 * mg) {
+        this._airTime = (this._airTime || 0) + _dtStep;
+        if (this._airTime > 0.08) this._landCooldown = 0.35;
+      } else {
+        this._airTime = 0;
+        this._landCooldown = Math.max(0, (this._landCooldown || 0) - _dtStep);
+      }
     } else {
       this._airTime = 0;
+      this._landCooldown = 0;
     }
-    const flightFade = (this._airTime > 0.09) ? Math.max(0.0, 1.0 - (this._airTime - 0.09) / 0.12) : 1.0;
+    const flightFade = (this._airTime > 0.09)
+      ? Math.max(0.0, 1.0 - (this._airTime - 0.09) / 0.12)
+      : 1.0;
 
     const caps = this._getCapabilities(u);
     const aggr = this._getAggressiveness();
     const driverMode = this._inferDriverMode();
 
-    // 1. Multi-point Smooth Curvature Preview & Turn-In Anticipation (kinematic test preserves exact static !_dynActive)
+    // 1. Multi-point Smooth Curvature Preview, Slalom Short-Horizon & Rapid Chicane Phase-Lead
     let kEff = target.targetCurvature || 0;
     let kAheadPeak = Math.abs(kEff);
-    if (_dynActive && u > 10.0 && typeof this.path.getLookahead === 'function') {
-      const isShortAlt = (this.path.eventType === 'slalom' || this.path.eventType === 'dlc' || this.path.scenario === 'moose_test');
-      const prevDist = isShortAlt ? Math.min(3.5, u * 0.08) : Math.min(11.0, u * 0.14);
-      const qPt = (dM) => (this._hintObj !== undefined || this.laneOffsetM || this.branchPref)
-        ? this.path.getLookahead(fx, fy, u, dM, this._hintObj, this.laneOffsetM || 0, this.branchPref || null)
+    const isSkidpad = (this.path.eventType === 'skidpad');
+    const isTurnSlalom = !!target.isSlalom;
+    let isShortAlt = (_isChaos && isTurnSlalom) || (this.path.eventType === 'slalom' || this.path.eventType === 'dlc' || this.path.scenario === 'moose_test');
+    let isRapidChicane = false;
+    const isAgileFsc = (this.wb < 1.95);
+    let kMidVal = kEff, prevDist = 0;
+
+    if (_dynActive && u > ((_isChaos && isShortAlt) ? 7.5 : 10.0) && typeof this.path.getLookahead === 'function') {
+      const qPt = (dM) => (this._hintObj !== undefined || this.laneOffsetM || (this.branchPref !== undefined && this.branchPref !== null))
+        ? this.path.getLookahead(fx, fy, u, dM, this._hintObj, this.laneOffsetM || 0, this.branchPref)
         : this.path.getLookahead(fx, fy, u, dM);
+
+      if (_isChaos && !isShortAlt && !isSkidpad && (!this.path.surfaceMode || this.path.surfaceMode === 'dry')) {
+        const probeFar = qPt(Math.min(11.0, u * 0.14));
+        const kpF = (probeFar && typeof probeFar.targetCurvature === 'number' && isFinite(probeFar.targetCurvature)) ? probeFar.targetCurvature : kEff;
+        if ((probeFar && probeFar.isSlalom) || (kEff * kpF < -1e-4 && Math.abs(kEff) > 0.04 && Math.abs(kpF) > 0.04 && Math.abs(kEff - kpF) > 0.12 && (this._latObsGain || 1.0) > 0.92)) {
+          isRapidChicane = true;
+          isShortAlt = true;
+        }
+      }
+
+      prevDist = isShortAlt ? (_isChaos ? Math.min(4.6, Math.max(2.0, u * 0.11)) : Math.min(3.5, u * 0.08)) : Math.min(11.0, u * 0.14);
       const midPt = qPt(prevDist * 0.45);
       const farPt = qPt(prevDist);
       const kMid = (midPt && typeof midPt.targetCurvature === 'number' && isFinite(midPt.targetCurvature)) ? midPt.targetCurvature : kEff;
       const kFar = (farPt && typeof farPt.targetCurvature === 'number' && isFinite(farPt.targetCurvature)) ? farPt.targetCurvature : kMid;
+      kMidVal = kMid;
       kEff = 0.35 * kEff + 0.40 * kMid + 0.25 * kFar;
       kAheadPeak = Math.max(Math.abs(kEff), Math.abs(kMid), Math.abs(kFar));
     }
 
+    // Smooth tracking without noisy numerical derivative steering spikes
+    let kLead = kEff * slalomCutK + avoidInfo.avoidCurvBias;
+
     // 2. Bounded Speed-Adaptive Stanley Tracking + Physics-Scaled Understeer Feedforward
-    const K_LAT = _dynActive ? K_LAT_BASE * (1.0 + 0.006 * Math.max(0, Math.min(40.0, u - 18.0))) : K_LAT_BASE;
-    let stanleyTerm = Math.atan2(K_LAT * safe_ey, _dynActive ? Math.max(8.0, u) : Math.max(3.0, u));
-    if (_dynActive && kAheadPeak < 0.004) {
+    const kLatMult = (_dynActive && _isChaos && isTurnSlalom) ? 1.32 : 1.0;
+    const K_LAT = (_dynActive ? K_LAT_BASE * (1.0 + 0.006 * Math.max(0, Math.min(40.0, u - 18.0))) : K_LAT_BASE) * kLatMult;
+    let stanleyTerm = Math.atan2(K_LAT * safe_ey, _dynActive ? (_isChaos && isTurnSlalom ? Math.max(6.5, u) : Math.max(8.0, u)) : Math.max(3.0, u));
+    if (_dynActive && kAheadPeak < 0.004 && !avoidInfo.active) {
       const mergeMax = 0.26 * Math.min(1.0, Math.max(0.30, u / 10.0));
       stanleyTerm = Math.max(-mergeMax, Math.min(mergeMax, stanleyTerm));
     }
-    const steer_fb = -e_heading - stanleyTerm;
+    if (_isChaos && u < 11.0 && kAheadPeak < 0.025 && !avoidInfo.active) {
+      stanleyTerm *= Math.min(1.0, Math.max(0.18, (u - 1.2) / 9.0));
+    }
+    const steer_fb = -(e_heading + (avoidInfo.avoidHeadingBias || 0)) - stanleyTerm;
 
     // Scale understeer gradient feedforward gently down as aero grip rises so high-downforce EV/Formula cars don't over-crank front slip
     const kUsFF = _dynActive ? Math.max(0.0014, Math.min(0.0038, 0.0036 * (16.0 / Math.max(14.0, caps.aLatNow)))) : 0.0;
-    const ayPathFF = Math.sign(kEff) * Math.min(caps.aLatNow * 1.02, Math.abs(u * u * kEff));
-    const steer_ff = -Math.atan2(this.wb * kEff, 1.0) - kUsFF * ayPathFF;
+    const ayPathFF = Math.sign(kLead) * Math.min(caps.aLatNow * 1.02, Math.abs(u * u * kLead));
+    const steer_ff = -Math.atan2(this.wb * kLead, 1.0) - kUsFF * ayPathFF;
     
     let raw_steer = (steer_fb + steer_ff) * (180.0 / Math.PI);
     raw_steer = Math.max(-28, Math.min(28, raw_steer));
+    if (_isChaos && u < 10.5 && kAheadPeak < 0.025 && !avoidInfo.active) {
+      const launchSteerCap = Math.max(5.0, u * 0.90);
+      raw_steer = Math.max(-launchSteerCap, Math.min(launchSteerCap, raw_steer));
+    }
 
     // 3. Yaw-Rate Reference Damping (bounded to physical cornering grip) + Progressive Countersteer
     const _rPhysCap = (caps.aLatNow * 1.08) / Math.max(4.0, u);
-    const _rTarget = Math.sign(kEff) * Math.min(_rPhysCap, Math.abs(u * kEff));
+    const _rTarget = Math.sign(kLead) * Math.min(_rPhysCap, Math.abs(u * kLead));
     const kYawBase = (typeof this.kYaw === 'number' && isFinite(this.kYaw)) ? this.kYaw : (_dynActive ? 0.14 : 0.04);
     const kYaw = _dynActive ? (kYawBase / (1.0 + 0.007 * Math.max(0, u - 22.0))) : kYawBase;
     const yaw_deg = -(180.0 / Math.PI) * kYaw * (_rTarget - _r) * flightFade;
@@ -396,19 +625,26 @@ class UniversalAutoPilot {
     const beta_deg = isOversteer ? (Math.sign(_beta) * (180.0 / Math.PI) * kBeta * _bEx * spinScale) : 0;
     raw_steer = Math.max(-28, Math.min(28, raw_steer + yaw_deg + beta_deg));
 
-    // 4. Combined-Slip-Aware Front Slip-Angle Guard (keeps front tires right at Pacejka peak, preventing post-peak plow washout)
+    // 4. Combined-Slip-Aware Front Slip-Angle Guard (skip during jump landing bounce so zeroSlipDeg doesn't pin +20deg steer into rebound!)
     const peakAlphaDeg = this._getTirePeakSlipDeg();
-    if (_dynActive && u > 12.0) {
+    if (_dynActive && u > 12.0 && (!_isChaos || (this._airTime <= 0 && (this._landCooldown || 0) <= 0))) {
       const zeroSlipDeg = Math.atan2(_vv - this.a * _r, Math.max(4.0, u)) * (180.0 / Math.PI);
       const longUtilPrev = Math.max(this.last_brake || 0, this.last_throttle > 0.2 ? 0.35 * this.last_throttle : 0);
-      const maxSlipDeg = Math.max(3.8, (peakAlphaDeg * (0.64 + 0.36 * Math.sqrt(Math.max(0.15, 1.0 - longUtilPrev * longUtilPrev)))) * (0.45 + 0.55 * flightFade));
+      const slipFloor = _isChaos ? 0.76 : 0.64;
+      const maxSlipDeg = Math.max(3.8, (peakAlphaDeg * (slipFloor + (1.0 - slipFloor) * Math.sqrt(Math.max(0.15, 1.0 - longUtilPrev * longUtilPrev)))) * (0.45 + 0.55 * flightFade));
       raw_steer = Math.max(-28, Math.min(28, Math.max(zeroSlipDeg - maxSlipDeg, Math.min(zeroSlipDeg + maxSlipDeg, raw_steer))));
+    }
+    // Keep wheels calm ONLY while genuinely airborne (>0.09s)
+    if (_isChaos && this._airTime > 0.09) {
+      raw_steer *= Math.max(0.05, flightFade * 0.25);
     }
     this.last_beta = _beta;
     this.last_r_err = _rTarget - _r;
     const _betaAbs = Math.abs(_beta);
 
-    const max_steer_rate = 240.0; // deg/s crisp racing steering hand speed
+    const max_steer_rate = (_isChaos && isTurnSlalom)
+      ? 460.0
+      : (_isChaos ? 340.0 : 240.0); // deg/s smooth racing hand speed without twitching
     const d_steer = Math.max(-max_steer_rate * _dtStep, Math.min(max_steer_rate * _dtStep, raw_steer - this.last_steer));
     let ctrl_steer = this.last_steer + d_steer;
     this.last_steer = ctrl_steer;
@@ -418,7 +654,12 @@ class UniversalAutoPilot {
     let kDriveMax = 0, kBrakeWorst = 0, alphaFDeg = 0, alphaRDeg = 0;
     if (tel && tel.kappa) {
       const kp = tel.kappa;
-      kDriveMax = Math.max(0, kp.FL || 0, kp.FR || 0, kp.RL || 0, kp.RR || 0);
+      if (_isChaos) {
+        const kArr = [kp.FL || 0, kp.FR || 0, kp.RL || 0, kp.RR || 0].sort((a, b) => b - a);
+        kDriveMax = Math.max(0, kArr[1]);
+      } else {
+        kDriveMax = Math.max(0, kp.FL || 0, kp.FR || 0, kp.RL || 0, kp.RR || 0);
+      }
       kBrakeWorst = Math.max(0, -(kp.FL || 0), -(kp.FR || 0), -(kp.RL || 0), -(kp.RR || 0));
     }
     if (tel && tel.alpha) {
@@ -442,15 +683,18 @@ class UniversalAutoPilot {
       const ratio = Math.max(0.68, Math.min(1.06, obsDecel / expected));
       this._brkObsGain = this._brkObsGain + (ratio - this._brkObsGain) * Math.min(1.0, _dtStep * 2.5);
     }
-    const _isChaos = !!(this.path && this.path.eventType === "chaos");
-    const _latObsFloor = _isChaos ? 0.65 : 0.78;
-    if (driverMode === "race" && u > 12.0) {
-      if (_betaAbs > 5.6 * Math.PI / 180 || (alphaFDeg > peakAlphaDeg * 0.90 && Math.abs(e_line) > 0.80)) {
-        this._latObsGain = Math.max(_latObsFloor, (this._latObsGain || 1.00) - (_isChaos ? 1.1 : 0.85) * _dtStep);
-        this._brkObsGain = Math.max(_isChaos ? 0.70 : 0.74, (this._brkObsGain || 0.98) - 0.65 * _dtStep);
-      } else if (_betaAbs < 3.0 * Math.PI / 180 && Math.abs(e_line) < 0.75) {
-        this._latObsGain = Math.min(1.01, (this._latObsGain || 1.00) + 0.35 * _dtStep);
-        this._brkObsGain = Math.min(0.99, (this._brkObsGain || 0.98) + 0.25 * _dtStep);
+    const _latObsFloor = _isChaos ? 0.91 : 0.78;
+    const _brkObsFloor = _isChaos ? 0.86 : 0.74;
+    const _betaObsThresh = _isChaos ? 7.8 : 5.6;
+    const _betaRecovThresh = _isChaos ? 4.2 : 3.0;
+    const _eRecovThresh = _isChaos ? 1.10 : 0.75;
+    if (driverMode === "race" && u > 12.0 && (!_isChaos || flightFade > 0.85)) {
+      if (_betaAbs > _betaObsThresh * Math.PI / 180 || (alphaFDeg > peakAlphaDeg * (_isChaos ? 1.05 : 0.90) && Math.abs(e_line) > (_isChaos ? 1.20 : 0.80))) {
+        this._latObsGain = Math.max(_latObsFloor, (this._latObsGain || 1.00) - (_isChaos ? 0.45 : 0.85) * _dtStep);
+        this._brkObsGain = Math.max(_brkObsFloor, (this._brkObsGain || 0.98) - (_isChaos ? 0.35 : 0.65) * _dtStep);
+      } else if (_betaAbs < _betaRecovThresh * Math.PI / 180 && Math.abs(e_line) < _eRecovThresh) {
+        this._latObsGain = Math.min(1.01, (this._latObsGain || 1.00) + (_isChaos ? 1.25 : 0.35) * _dtStep);
+        this._brkObsGain = Math.min(1.00, (this._brkObsGain || 0.98) + (_isChaos ? 1.05 : 0.25) * _dtStep);
       }
     }
 
@@ -474,7 +718,7 @@ class UniversalAutoPilot {
       } else {
         if (brkPlan.ratioComb >= commitThresh || (!isStraightFree && u > brkPlan.vLocalAllow * 1.04 && u > 8.0)) {
           this._longMode = "BRAKE";
-        } else if (latUtil > 0.58 && u > brkPlan.vLocalAllow * 0.95) {
+        } else if (latUtil > 0.58 && u > brkPlan.vLocalAllow * (_isChaos ? 0.992 : 0.95)) {
           this._longMode = "APEX";
         } else {
           this._longMode = "WOT";
@@ -485,16 +729,18 @@ class UniversalAutoPilot {
         target_throttle = 0;
         // Firm threshold braking at ~95-100% straight grip, smoothly scaling down along remaining friction circle in trail-brake
         const straightBrk = Math.min(1.0, brkPlan.ratioPure / 0.87);
-        const emergOver = (brkPlan.ratioComb > 1.05 || u > brkPlan.vLocalAllow * 1.06) ? 0.14 : 0.0;
+        const chaosOverBoost = _isChaos ? Math.min(0.65, 0.14 + Math.max(0, (u / Math.max(4.0, brkPlan.vLocalAllow) - 1.03) * 1.8)) : 0.14;
+        const emergOver = (brkPlan.ratioComb > 1.05 || u > brkPlan.vLocalAllow * (_isChaos ? 1.04 : 1.06)) ? chaosOverBoost : 0.0;
         const trailCap = Math.min(1.0, long_avail + emergOver);
-        target_brake = Math.min(trailCap, Math.max(straightBrk, immediateOverspeed ? 0.35 * trailCap : 0));
+        target_brake = Math.min(trailCap, Math.max(straightBrk, immediateOverspeed ? (_isChaos ? 0.45 : 0.35) * trailCap : 0));
       } else if (this._longMode === "APEX") {
         // Balanced apex / high-lateral modulation: maintain carry throttle & strong exit commitment
         target_brake = 0;
-        const vErrRatio = (brkPlan.vLocalAllow * 1.005 - u) / Math.max(2.5, 0.12 * brkPlan.vLocalAllow);
-        const speedAllow = Math.max(0.18, Math.min(1.0, 0.32 + 0.68 * vErrRatio));
-        const gripExitBudget = Math.max(0.30, Math.min(1.0, long_avail * 1.25));
-        target_throttle = Math.max(0.13, Math.min(1.0, gripExitBudget * speedAllow));
+        const vTgtApex = brkPlan.vLocalAllow * (_isChaos ? 1.02 : 1.005);
+        const vErrRatio = (vTgtApex - u) / Math.max(_isChaos ? 2.0 : 2.5, (_isChaos ? 0.07 : 0.12) * brkPlan.vLocalAllow);
+        const speedAllow = Math.max(_isChaos ? 0.28 : 0.18, Math.min(1.0, (_isChaos ? 0.58 : 0.32) + (_isChaos ? 0.48 : 0.68) * vErrRatio));
+        const gripExitBudget = Math.max(_isChaos ? 0.48 : 0.30, Math.min(1.0, long_avail * (_isChaos ? 1.60 : 1.25)));
+        target_throttle = Math.max(_isChaos ? 0.20 : 0.13, Math.min(1.0, gripExitBudget * speedAllow));
       } else {
         // True Straight / Corner-Exit Full Throttle (WOT), feathering only when hitting flat plateau Vmax ceiling
         target_brake = 0;
@@ -510,12 +756,13 @@ class UniversalAutoPilot {
 
       // Traction-limit, understeer-washout, and oversteer-slip throttle modulation (only cuts aggressively if actually pushing off-line!)
       if (target_throttle > 0.05) {
-        if (kDriveMax > 0.14) {
-          const tcCut = Math.min(0.84, (kDriveMax - 0.14) / 0.20);
+        const kTcStart = _isChaos ? 0.18 : 0.14;
+        if (kDriveMax > kTcStart) {
+          const tcCut = Math.min(_isChaos ? 0.55 : 0.84, (kDriveMax - kTcStart) / (_isChaos ? 0.24 : 0.20));
           target_throttle *= (1.0 - tcCut);
         }
-        const pushingOffLine = (Math.abs(e_line) > 0.58) || ((alphaFDeg - alphaRDeg) > 4.4 && alphaFDeg > peakAlphaDeg * 0.92);
-        if (pushingOffLine && alphaFDeg > peakAlphaDeg * 0.84 && (alphaFDeg - alphaRDeg) > 2.8) {
+        const pushingOffLine = (Math.abs(e_line) > (_isChaos ? 0.85 : 0.58)) || ((alphaFDeg - alphaRDeg) > 4.4 && alphaFDeg > peakAlphaDeg * 0.92);
+        if (pushingOffLine && alphaFDeg > peakAlphaDeg * (_isChaos ? 0.92 : 0.84) && (alphaFDeg - alphaRDeg) > (_isChaos ? 3.5 : 2.8)) {
           const usExcess = Math.max((alphaFDeg - peakAlphaDeg * 0.84) / (peakAlphaDeg * 0.28), ((alphaFDeg - alphaRDeg) - 2.8) / 3.5);
           const usCut = Math.min(0.85, Math.max(0.0, usExcess));
           target_throttle *= (1.0 - usCut);
@@ -581,7 +828,7 @@ class UniversalAutoPilot {
       const overB = Math.min(1.0, (_betaAbs - 3.8 * Math.PI / 180) / (8.5 * Math.PI / 180));
       target_brake *= (1.0 - 0.85 * overB);
     }
-    const betaThrDeg = (_isChaos || flightFade < 0.99) ? 3.8 : 4.6;
+    const betaThrDeg = (flightFade < 0.99) ? 3.8 : (_isChaos ? 6.2 : 4.6);
     if (_betaAbs > betaThrDeg * Math.PI / 180 && target_throttle > 0) {
       const overT = Math.min(1.0, (_betaAbs - betaThrDeg * Math.PI / 180) / (9.0 * Math.PI / 180));
       target_throttle *= (1.0 - 0.92 * overT);
@@ -670,8 +917,9 @@ function applyWallCollision(st, ey, EDGE, p) {
   return true;
 }
 
-function stageRoadIso() {
-  return (typeof S !== 'undefined' && S.road === 'iso') ? (S.roadCls || 'A') : null;
+function stageRoadIso(cfg) {
+  const src = cfg || (typeof S !== 'undefined' ? S : null);
+  return (src && src.road === 'iso') ? (src.roadCls || 'A') : null;
 }
 
 /* ────────────────────────────────────────────────────────────────────────────
@@ -703,7 +951,69 @@ function stageRoadIso() {
    ──────────────────────────────────────────────────────────────────────────── */
 
 class VehicleDynamics15DOF {
+  static _sampleSweepInline(sw, tr, key) {
+    if (!sw || !sw.rows || !sw.rows.length) return null;
+    const rows = sw.rows;
+    if (tr <= rows[0].tr) return rows[0][key];
+    if (tr >= rows[rows.length - 1].tr) return rows[rows.length - 1][key];
+    for (let k = 1; k < rows.length; k++) {
+      if (tr <= rows[k].tr) {
+        const t = (tr - rows[k - 1].tr) / ((rows[k].tr - rows[k - 1].tr) || 1e-9);
+        const a = rows[k - 1][key], b = rows[k][key];
+        return (a === null || b === null || a === undefined || b === undefined) ? null : a + (b - a) * t;
+      }
+    }
+    return rows[rows.length - 1][key];
+  }
+
+  static _heave3rdForceInline(axState, trL_m, trR_m, dtrL_ms, dtrR_ms) {
+    if (!(axState && axState.arch !== "direct" && axState.heave3rd && axState.heave3rd.enabled)) return 0;
+    const h = axState.heave3rd;
+    const mr = (typeof h.mr === "number" && isFinite(h.mr) && h.mr > 0) ? h.mr : 0.85;
+    const mr2 = mr * mr;
+    const kh = Math.max(0, (h.kS || 0) * 1000) * mr2;
+    const zh = 0.5 * (trL_m + trR_m);
+    const dzh = 0.5 * (dtrL_ms + dtrR_ms);
+    const gap = Math.max(0, (h.gapMm || 0) / 1000);
+    const engaged = (gap <= 0) || (zh > gap);
+    const defl = (gap <= 0) ? zh : Math.max(0, zh - gap);
+    const cEff = ((dzh >= 0 ? (h.cB || 0) : (h.cR || 0)) * 1000) * mr2;
+    return 0.5 * (kh * defl + (engaged ? cEff * dzh : 0));
+  }
+
+  static _arbRateInline(mrArb, state) {
+    if (!state || !state.arb || !(state.arb.d > 0.5) || !state.hp || !state.hp.LCA_F || !state.hp.LBJ) {
+      return { k: 0, J: 0, kt: 0, di: 0 };
+    }
+    const d = state.arb.d;
+    const w = Math.max(0, state.arb.wall || 0);
+    const di = w > 0 ? Math.max(0, d - 2 * w) : 0;
+    const J = Math.PI * (Math.pow(d, 4) - Math.pow(di, 4)) / 32;
+    const F = state.hp.LCA_F, B = state.hp.LBJ, t = state.arb.t || 0;
+    const P0 = [F[0] + (B[0] - F[0]) * t, F[1] + (B[1] - F[1]) * t, F[2] + (B[2] - F[2]) * t];
+    const xa = P0[0], ay = F[1] + (state.arb.dy || 0), a = ay - P0[1];
+    const L = 2 * xa;
+    const kt = (state.arb.G || 0) * J / (L || 1e-9);
+    const k = (a && Math.abs(a) > 1e-9) ? (kt / (a * a) * mrArb * mrArb) : 0;
+    return { k, J, kt, a, L, di };
+  }
+
   constructor(S_config, SIM_data, initSpeedMs = 0) {
+    const _isSnap = !!(S_config && S_config._isSnapshot === true && S_config.S);
+    if (_isSnap) {
+      this._isSnapshot = true;
+      this._snapshot = S_config;
+      this._envDefaults = S_config.envDefaults || null;
+      if (arguments.length === 2 && typeof SIM_data === 'number') {
+        initSpeedMs = SIM_data;
+      }
+      S_config = S_config.S;
+      SIM_data = this._snapshot.SIM || {};
+    } else {
+      this._isSnapshot = false;
+      this._snapshot = null;
+      this._envDefaults = null;
+    }
     this.S = S_config;
     this.SIM = SIM_data;
     
@@ -767,12 +1077,18 @@ class VehicleDynamics15DOF {
       let _decIz = 0;
       if (typeof S_config.iz_kg_m2 === 'number' && S_config.iz_kg_m2 > 0) _decIz = S_config.iz_kg_m2;
       else if (typeof S_config.Izz === 'number' && S_config.Izz > 0) _decIz = S_config.Izz;
+      const _snapInert = (this._snapshot && this._snapshot.derived) ? this._snapshot.derived.inertia : null;
       if (_decIz > 0) {
         /* 只声明了 Izz 时，Ixx/Iyy 仍走经验式（与引擎单解析 Izz 的口径一致） */
         this.I_pitch = this.m * (this.wb * 0.42) ** 2;
         this.I_roll = this.m * ((this.tF + this.tR) * 0.22) ** 2;
         this.I_yaw = _decIz;
         this.inertiaSrc = 'declared';
+      } else if (_snapInert && typeof _snapInert.Izz === 'number' && _snapInert.Izz > 0) {
+        this.I_pitch = _snapInert.Ixx;
+        this.I_roll = _snapInert.Iyy;
+        this.I_yaw = _snapInert.Izz;
+        this.inertiaSrc = _snapInert.src || 'inventory:fsae';
       } else if (typeof fsaeMassProps === 'function'
                  && Math.abs(this.m - 235) <= 1.5 && Math.abs(_wbMm - 1550) <= 5) {
         const _mp = fsaeMassProps();
@@ -816,18 +1132,22 @@ class VehicleDynamics15DOF {
        此前同一根杆在两条路径上刚度不同（gt3 d=28：物理 ≈63 kN/m vs 旧式 ≈31 kN/m），
        改材料/力臂在 K1 里毫无反应。现在只有**一个**公式。
        `S_config.arbModel === 'legacy'` 可退回旧式（仅用于 A/B 对比与回退验证）。 */
-    const _arbK = (axleState, mr) => {
+    const _arbK = (axleState, mr, derivedKey) => {
       if (!axleState || !axleState.arb || !(axleState.arb.d > 0)) return 0;
       const legacy = axleState.arb.d ** 4 * 0.05;
       if (S_config.arbModel === 'legacy') return legacy;
-      if (typeof arbRate !== 'function') return legacy;   // 无机构层（精简沙箱）时退回
+      const _der = (this._snapshot && this._snapshot.derived) ? this._snapshot.derived : null;
+      if (_der && typeof _der[derivedKey] === 'number' && isFinite(_der[derivedKey])) {
+        return _der[derivedKey];
+      }
+      const rateFn = (typeof arbRate === 'function') ? arbRate : VehicleDynamics15DOF._arbRateInline;
       try {
-        const r = arbRate(mr, axleState);
+        const r = rateFn(mr, axleState);
         return (r && isFinite(r.k) && r.k > 0) ? r.k * 1000.0 : 0;   // N/mm → N/m
       } catch (e) { return legacy; }
     };
-    this.K_arb_F = _arbK(S_config.front, mrF);
-    this.K_arb_R = _arbK(S_config.rear, mrR);
+    this.K_arb_F = _arbK(S_config.front, mrF, 'kArbF');
+    this.K_arb_R = _arbK(S_config.rear, mrR, 'kArbR');
 
     // Roll Moment Arm: distance from sprung CG to physical roll axis
     const h_rc_f = (SIM_data && SIM_data.rcH_F !== null && SIM_data.rcH_F !== undefined ? SIM_data.rcH_F : 50) / 1000;
@@ -953,9 +1273,29 @@ class VehicleDynamics15DOF {
     this._tcsEstimate = undefined;
     this._launchTimer = 0;
     this._launchEngaged = false;
-    this._launchProf = (S_config && S_config.launchActive === true && typeof LAUNCH_MODES !== "undefined")
-      ? (S_config.launchCfg || LAUNCH_MODES[S_config.launchMode || "f1_clutch_launch"] || null)
+    const _snapLp = (this._snapshot && this._snapshot.derived) ? this._snapshot.derived.launchProf : null;
+    this._launchProf = (S_config && S_config.launchActive === true)
+      ? (S_config.launchCfg || _snapLp || (typeof LAUNCH_MODES !== "undefined" ? (LAUNCH_MODES[S_config.launchMode || "f1_clutch_launch"] || null) : null))
       : null;
+    const _ptSpecInit = (this._snapshot && this._snapshot.ptSpec)
+      ? this._snapshot.ptSpec
+      : ((S_config && S_config._ptSpec) ? S_config._ptSpec : null);
+    const _ptStateInit = (this._snapshot && this._snapshot.ptState)
+      ? this._snapshot.ptState
+      : ((S_config && S_config._ptState) ? S_config._ptState : null);
+    if (typeof POWERTRAIN !== "undefined" && (_ptSpecInit || this._isSnapshot)) {
+      if (typeof POWERTRAIN.create === "function") {
+        const _spUse = _ptSpecInit || POWERTRAIN.spec || POWERTRAIN.defaultSpec();
+        this._pt = POWERTRAIN.create(_spUse, _ptStateInit);
+        this._ptIsPrivate = true;
+      } else {
+        this._pt = POWERTRAIN;
+        this._ptIsPrivate = false;
+      }
+    } else {
+      this._pt = (typeof POWERTRAIN !== "undefined") ? POWERTRAIN : null;
+      this._ptIsPrivate = false;
+    }
     /* ★ 2026-11-20 · 轮胎包络开关（见 _envelopeRoadZ）。默认开启；
        `S.tireEnvelope === false` 回到逐点接触（历史行为，逐位可比）。
        `S.envelopeProbes` 给探针数：**缺省 5**。⚠ 不能用 3 —— Hann 窗在 ±1 处
@@ -1036,7 +1376,8 @@ class VehicleDynamics15DOF {
       kappa: { FL: 0, FR: 0, RL: 0, RR: 0 },
       absActive: { FL: false, FR: false, RL: false, RR: false },
       ax: 0, ay: 0, az: 0,
-      aero: { downF_f: 0, downF_r: 0, downF: 0, drag: 0, geF: 1, geR: 1, hF: 0.11, hR: 0.11, drs: false }
+      aero: { downF_f: 0, downF_r: 0, downF: 0, drag: 0, geF: 1, geR: 1, hF: 0.11, hR: 0.11, drs: false },
+      events: { bottomOut: { FL: 0, FR: 0, RL: 0, RR: 0, chassis: 0 }, scrapes: 0 }
     };
   }
 
@@ -1083,7 +1424,7 @@ class VehicleDynamics15DOF {
       LS: Math.max(0.0, Math.min(1.0, pick('LS'))),   // LS 钳到 [0,1]，防负值/过大括高
       Cg: pick('Cg'),
       Ls: pick('Ls', 0),
-      FzRef: (typeof S !== 'undefined' && S.mTotal > 0) ? (S.mTotal * 9.81 / 4) : FzNom,
+      FzRef: (this.S && this.S.mTotal > 0) ? (this.S.mTotal * 9.81 / 4) : ((!this._isSnapshot && typeof S !== 'undefined' && S.mTotal > 0) ? (S.mTotal * 9.81 / 4) : FzNom),
       gripScale: (Fy0 / FzNom) / (D.Fy0 / D.FzNom),
       Bx: By * 1.2                                    // 与 tire_mf.py fx() 的 b = By*1.2 同约定
     };
@@ -1265,9 +1606,14 @@ class VehicleDynamics15DOF {
   }
 
   _buildStepFrameConfig(ctrl, env) {
-    const liveTune = (typeof SLOPE_STAGE !== 'undefined' && SLOPE_STAGE.active && SLOPE_STAGE.liveTuning)
-      ? SLOPE_STAGE.liveTuning
-      : ((typeof CIRCUIT_STAGE !== 'undefined' && CIRCUIT_STAGE.active && CIRCUIT_STAGE.liveTuning) ? CIRCUIT_STAGE.liveTuning : null);
+    const _envDef = this._envDefaults;
+    const liveTune = (env && env.liveTuning)
+      ? env.liveTuning
+      : ((_envDef && _envDef.liveTuning)
+        ? _envDef.liveTuning
+        : (!this._isSnapshot && typeof SLOPE_STAGE !== 'undefined' && SLOPE_STAGE.active && SLOPE_STAGE.liveTuning
+          ? SLOPE_STAGE.liveTuning
+          : ((!this._isSnapshot && typeof CIRCUIT_STAGE !== 'undefined' && CIRCUIT_STAGE.active && CIRCUIT_STAGE.liveTuning) ? CIRCUIT_STAGE.liveTuning : null)));
 
     const kfScale = liveTune ? (1.0 + (liveTune.k_f_pct || 0) / 100.0) : 1.0;
     const krScale = liveTune ? (1.0 + (liveTune.k_r_pct || 0) / 100.0) : 1.0;
@@ -1285,7 +1631,8 @@ class VehicleDynamics15DOF {
       : ((liveTune && liveTune.bbias != null) ? (liveTune.bbias / 100.0) : defaultBias);
     const rideOffset = (liveTune && liveTune.ride_height_mm != null) ? (liveTune.ride_height_mm / 1000.0) : 0.0;
     const mu_eff = (env && typeof env.mu === 'number' && isFinite(env.mu)) ? env.mu
-      : ((typeof CIRCUIT_STAGE !== 'undefined' && CIRCUIT_STAGE.mu) ? CIRCUIT_STAGE.mu : 1.35);
+      : ((_envDef && typeof _envDef.mu === 'number' && isFinite(_envDef.mu)) ? _envDef.mu
+        : ((!this._isSnapshot && typeof CIRCUIT_STAGE !== 'undefined' && CIRCUIT_STAGE.mu) ? CIRCUIT_STAGE.mu : 1.35));
 
     const tpF = this.resolveTireParams('front');
     const tpR = this.resolveTireParams('rear');
@@ -1302,7 +1649,8 @@ class VehicleDynamics15DOF {
     const absActiveMode = (ctrl && ctrl.abs !== undefined) ? !!ctrl.abs : !!(this.S && this.S.absEnabled);
     const _dScale = (this.S && typeof this.S._driveScale === 'number' && isFinite(this.S._driveScale)) ? this.S._driveScale : 1.0;
     const drivePowerFactor = Math.min(1.0, (this.m / 1250) * 1.2) * _dScale;
-    const pathObj = (env && env.path) ? env.path : ((typeof CIRCUIT_STAGE !== "undefined" && CIRCUIT_STAGE.path) ? CIRCUIT_STAGE.path : null);
+    const pathObj = (env && env.path) ? env.path
+      : ((!this._isSnapshot && typeof CIRCUIT_STAGE !== "undefined" && CIRCUIT_STAGE.path) ? CIRCUIT_STAGE.path : null);
 
     const dCamber_dz_F = -0.038, dCamber_dz_R = -0.026;
     const dBumpSteer_dz_F = 0.012, dBumpSteer_dz_R = 0.007;
@@ -1310,8 +1658,10 @@ class VehicleDynamics15DOF {
     const kcLutOK = sw => !!(sw && sw.rows && sw.rows.length >= 2);
     const swF = (this.SIM && kcLutOK(this.SIM.swF)) ? this.SIM.swF : null;
     const swR = (this.SIM && kcLutOK(this.SIM.swR)) ? this.SIM.swR : null;
-    const canLut = (typeof sampleSweep === 'function');
-    const lutF = canLut && swF, lutR = canLut && swR;
+    const _swPick = (sw, tr, key) => (typeof sampleSweep === 'function')
+      ? sampleSweep(sw, tr, key)
+      : VehicleDynamics15DOF._sampleSweepInline(sw, tr, key);
+    const lutF = !!swF, lutR = !!swR;
 
     /* Phase 3.1：SVIC Anti-Dive / Anti-Squat 与 FVIC RC Jacking 几何切线读取（无 SIM 上下文时优雅为 0） */
     const geomReactionOn = !(this.S && this.S.geomReaction === false) && !!(this.SIM && (this.SIM.mFR || swF));
@@ -1323,7 +1673,7 @@ class VehicleDynamics15DOF {
         const dy = mFR.cp[1] - mFR.svic[0], dzz = mFR.svic[1] - mFR.cp[2];
         if (Math.abs(dy) > 10) tanAntiF = clampG(dzz / dy, -0.35, 0.50);
       } else {
-        const af = lutF ? sampleSweep(swF, 0, 'anti') : (mFR && mFR.anti);
+        const af = lutF ? _swPick(swF, 0, 'anti') : (mFR && mFR.anti);
         if (typeof af === 'number' && isFinite(af)) {
           tanAntiF = clampG((af / 100.0) / Math.max(0.20, defaultBias) * (this.h_cg / this.wb), -0.35, 0.50);
         }
@@ -1332,28 +1682,28 @@ class VehicleDynamics15DOF {
         const dy = mRR.svic[0] - mRR.cp[1], dzz = mRR.svic[1] - mRR.wc[2];
         if (Math.abs(dy) > 10) tanAntiR = clampG(dzz / dy, -0.35, 0.50);
       } else {
-        const ar = lutR ? sampleSweep(swR, 0, 'anti') : (mRR && mRR.anti);
+        const ar = lutR ? _swPick(swR, 0, 'anti') : (mRR && mRR.anti);
         if (typeof ar === 'number' && isFinite(ar)) {
           tanAntiR = clampG((ar / 100.0) * (this.h_cg / this.wb), -0.35, 0.50);
         }
       }
-      const rcFmm = lutF ? sampleSweep(swF, 0, 'rcH') : (mFR && mFR.rcH);
-      const rcRmm = lutR ? sampleSweep(swR, 0, 'rcH') : (mRR && mRR.rcH);
+      const rcFmm = lutF ? _swPick(swF, 0, 'rcH') : (mFR && mFR.rcH);
+      const rcRmm = lutR ? _swPick(swR, 0, 'rcH') : (mRR && mRR.rcH);
       zrcF = (typeof rcFmm === 'number' && isFinite(rcFmm)) ? clampG(rcFmm / 1000.0, 0, 0.30) : 0;
       zrcR = (typeof rcRmm === 'number' && isFinite(rcRmm)) ? clampG(rcRmm / 1000.0, 0, 0.30) : 0;
     }
-    const toe0_F = lutF ? sampleSweep(swF, 0, 'toe') : null;
-    const toe0_R = lutR ? sampleSweep(swR, 0, 'toe') : null;
+    const toe0_F = lutF ? _swPick(swF, 0, 'toe') : null;
+    const toe0_R = lutR ? _swPick(swR, 0, 'toe') : null;
     const kcCamber = (isFront, tr_mm) => {
       if (isFront ? lutF : lutR) {
-        const c = sampleSweep(isFront ? swF : swR, tr_mm, 'cam');
+        const c = _swPick(isFront ? swF : swR, tr_mm, 'cam');
         if (c !== null && isFinite(c)) return c;
       }
       return (isFront ? staticCamber_F : staticCamber_R) + (isFront ? dCamber_dz_F : dCamber_dz_R) * tr_mm;
     };
     const kcToeDelta = (isFront, tr_mm) => {
       if (isFront ? lutF : lutR) {
-        const t = sampleSweep(isFront ? swF : swR, tr_mm, 'toe');
+        const t = _swPick(isFront ? swF : swR, tr_mm, 'toe');
         const t0 = isFront ? toe0_F : toe0_R;
         if (t !== null && t0 !== null && isFinite(t) && isFinite(t0)) return t - t0;
       }
@@ -1381,7 +1731,7 @@ class VehicleDynamics15DOF {
       return (v <= vkR) ? C_r * dtr : -(C_r * vkR + C_r * BLOW * (v - vkR));
     };
 
-    const _isoCls = env.roadIso || null;
+    const _isoCls = (env && env.roadIso !== undefined) ? env.roadIso : ((_envDef && _envDef.roadIso) || null);
     const _isoOn = !!(_isoCls && typeof isoProfileAtMm === 'function');
 
     return {
@@ -1480,7 +1830,10 @@ class VehicleDynamics15DOF {
         const _FzCorner0 = (w.axle === 'front') ? this.Fz0_F : this.Fz0_R;
         const _FbsCap = 8.0 * Math.max(1.0, _FzCorner0);
         if (F_bumpstop > _FbsCap) F_bumpstop = _FbsCap;
-        if (typeof SLOPE_STAGE !== 'undefined' && SLOPE_STAGE.active && SLOPE_STAGE.stats) {
+        if (this.telemetry.events && this.telemetry.events.bottomOut) {
+          this.telemetry.events.bottomOut[w.id] = (this.telemetry.events.bottomOut[w.id] || 0) + 1;
+        }
+        if (!this._isSnapshot && typeof SLOPE_STAGE !== 'undefined' && SLOPE_STAGE.active && SLOPE_STAGE.stats) {
           SLOPE_STAGE.stats.bottomOutCount[w.id] = (SLOPE_STAGE.stats.bottomOutCount[w.id] || 0) + 1;
         }
       }
@@ -1580,32 +1933,35 @@ class VehicleDynamics15DOF {
     _pd.tcsRear = (this._tcsEstimate !== undefined) ? this._tcsEstimate : 1;
     _pd.wheelLoads = this.telemetry.Fz; /* 上一子步末刷新的 Fz（一子步滞后，供差速锁止分配使用） */
     _pw.FL = st.omega.FL; _pw.FR = st.omega.FR; _pw.RL = st.omega.RL; _pw.RR = st.omega.RR;
-    const hasCustomPt = !!(this.S && this.S._ptSpec && typeof POWERTRAIN !== "undefined");
+    const pt = this._pt || ((typeof POWERTRAIN !== "undefined") ? POWERTRAIN : null);
+    const hasCustomPt = !!(this.S && this.S._ptSpec && pt);
+    const needsLegacySwap = hasCustomPt && !this._ptIsPrivate;
     let ptOut = null, ptDriveScale = drivePowerFactor, ptIwDrive = 0, _ptIsDrv = { FL: false, FR: false, RL: true, RR: true };
-    if (typeof POWERTRAIN !== "undefined" && (POWERTRAIN.spec || hasCustomPt)) {
-      const _origSpec = POWERTRAIN.spec, _origState = POWERTRAIN.state;
-      if (hasCustomPt) {
-        POWERTRAIN.spec = this.S._ptSpec;
-        if (!this.S._ptState) POWERTRAIN.resetState();
-        else POWERTRAIN.state = this.S._ptState;
+    if (pt && (pt.spec || hasCustomPt)) {
+      const _origSpec = needsLegacySwap ? pt.spec : undefined;
+      const _origState = needsLegacySwap ? pt.state : undefined;
+      if (needsLegacySwap) {
+        pt.spec = this.S._ptSpec;
+        if (!this.S._ptState) pt.resetState();
+        else pt.state = this.S._ptState;
       }
       try {
         let _shiftCmd = _explicitShiftCmd;
-        if (_shiftCmd === 0 && this._ptShiftRpm > 0 && typeof POWERTRAIN.shiftCmdFromRpm === "function") {
-          const _gbt = (POWERTRAIN.spec && POWERTRAIN.spec.gearbox) ? POWERTRAIN.spec.gearbox.type : "";
-          if (_gbt === "manual") _shiftCmd = POWERTRAIN.shiftCmdFromRpm(this._ptShiftRpm);
+        if (_shiftCmd === 0 && this._ptShiftRpm > 0 && typeof pt.shiftCmdFromRpm === "function") {
+          const _gbt = (pt.spec && pt.spec.gearbox) ? pt.spec.gearbox.type : "";
+          if (_gbt === "manual") _shiftCmd = pt.shiftCmdFromRpm(this._ptShiftRpm);
         }
         _pd.shiftCmd = _shiftCmd;
-        ptOut = POWERTRAIN.step(dt, _pd, _pw);
-        if (hasCustomPt) this.S._ptState = POWERTRAIN.state;
-        ptDriveScale = (ptOut && POWERTRAIN.hasRealDrivetrain()) ? 1 : drivePowerFactor;
-        if (ptOut && POWERTRAIN.spec && POWERTRAIN.spec.architecture === "ev") ptDriveScale = 1;
-        ptIwDrive = ptOut ? POWERTRAIN.reflectedInertiaPerDriveWheel() : 0;
-        for (const id of ["FL", "FR", "RL", "RR"]) _ptIsDrv[id] = POWERTRAIN.isDriveWheel(id);
+        ptOut = pt.step(dt, _pd, _pw);
+        if (hasCustomPt && !this._isSnapshot) this.S._ptState = pt.state;
+        ptDriveScale = (ptOut && pt.hasRealDrivetrain()) ? 1 : drivePowerFactor;
+        if (ptOut && pt.spec && pt.spec.architecture === "ev") ptDriveScale = 1;
+        ptIwDrive = ptOut ? pt.reflectedInertiaPerDriveWheel() : 0;
+        for (const id of ["FL", "FR", "RL", "RR"]) _ptIsDrv[id] = pt.isDriveWheel(id);
       } finally {
-        if (hasCustomPt) {
-          POWERTRAIN.spec = _origSpec;
-          POWERTRAIN.state = _origState;
+        if (needsLegacySwap) {
+          pt.spec = _origSpec;
+          pt.state = _origState;
         }
       }
     } else {
@@ -1704,7 +2060,11 @@ class VehicleDynamics15DOF {
       const F_scrape = -bellyClearance * (this.m * 9.81 * 75.0);
       SumFz += F_scrape;
       SumFy -= Math.sign(st.u || 1) * F_scrape * 0.35;
-      if (typeof SLOPE_STAGE !== 'undefined' && SLOPE_STAGE.active) {
+      if (this.telemetry.events) {
+        if (this.telemetry.events.bottomOut) this.telemetry.events.bottomOut.chassis++;
+        this.telemetry.events.scrapes = (this.telemetry.events.scrapes || 0) + 1;
+      }
+      if (!this._isSnapshot && typeof SLOPE_STAGE !== 'undefined' && SLOPE_STAGE.active) {
         if (SLOPE_STAGE.stats) SLOPE_STAGE.stats.bottomOutCount.chassis++;
         if (SLOPE_STAGE.recordChassisScrape) SLOPE_STAGE.recordChassisScrape(st.X, st.Y, st.Z);
       }
@@ -1861,10 +2221,9 @@ class VehicleDynamics15DOF {
     const Fd_FR = f.calcDamper(f.CwB_F_eff, f.Cw_F_eff, f.vkB_F, f.vkR_F, dtr_FR);
     const Fd_RL = f.calcDamper(f.CwB_R_eff, f.Cw_R_eff, f.vkB_R, f.vkR_R, dtr_RL);
     const Fd_RR = f.calcDamper(f.CwB_R_eff, f.Cw_R_eff, f.vkB_R, f.vkR_R, dtr_RR);
-    const f3F = (typeof heave3rdForceN === "function" && this.S && this.S.front)
-      ? heave3rdForceN(this.S.front, tr_FL, tr_FR, dtr_FL, dtr_FR) : 0.0;
-    const f3R = (typeof heave3rdForceN === "function" && this.S && this.S.rear)
-      ? heave3rdForceN(this.S.rear, tr_RL, tr_RR, dtr_RL, dtr_RR) : 0.0;
+    const _heaveFn = (typeof heave3rdForceN === "function") ? heave3rdForceN : VehicleDynamics15DOF._heave3rdForceInline;
+    const f3F = (this.S && this.S.front) ? _heaveFn(this.S.front, tr_FL, tr_FR, dtr_FL, dtr_FR) : 0.0;
+    const f3R = (this.S && this.S.rear) ? _heaveFn(this.S.rear, tr_RL, tr_RR, dtr_RL, dtr_RR) : 0.0;
 
     let fAntiFL = 0, fAntiFR = 0, fAntiRL = 0, fAntiRR = 0, fJackAxF = 0, fJackAxR = 0;
     if (f.geomReactionOn && this._FBodyLongPrev && this._FBodyLatPrev) {
@@ -1997,7 +2356,7 @@ class VehicleDynamics15DOF {
         }
       }
       if (this.telemetry.absActive) this.telemetry.absActive[w.id] = absTripped;
-      const iwEff = this.Iw + ((ptIwDrive > 0 && (ptIsDriveWheel ? ptIsDriveWheel[w.id] : POWERTRAIN.isDriveWheel(w.id))) ? ptIwDrive : 0);
+      const iwEff = this.Iw + ((ptIwDrive > 0 && (ptIsDriveWheel ? ptIsDriveWheel[w.id] : (this._pt && typeof this._pt.isDriveWheel === "function" ? this._pt.isDriveWheel(w.id) : false))) ? ptIwDrive : 0);
       if (useCoupledLong) {
         const vDenomW = Math.max(0.5, Math.abs(v_tire_long));
         let kLongW = 0;
@@ -2061,3 +2420,121 @@ class VehicleDynamics15DOF {
   }
 }
 window.VehicleDynamics15DOF = VehicleDynamics15DOF;
+
+/**
+ * Compile an immutable, JSON-serializable VehicleSnapshot from chassis config,
+ * mechanism/calibration slice SIM, and optional overrides (`over`, `ptSpec`, `mu`, `roadIso`).
+ */
+function compileVehicleSnapshot(S_src, SIM_src, opts) {
+  const o = opts || {};
+  const cloneJson = (v) => (v === undefined || v === null) ? null : JSON.parse(JSON.stringify(v));
+  const mergeObj = (dst, src) => {
+    for (const k of Object.keys(src)) {
+      const sv = src[k];
+      if (sv && typeof sv === 'object' && !Array.isArray(sv) && dst[k] && typeof dst[k] === 'object' && !Array.isArray(dst[k])) {
+        mergeObj(dst[k], sv);
+      } else {
+        dst[k] = cloneJson(sv);
+      }
+    }
+    return dst;
+  };
+  const isSnapIn = !!(S_src && S_src._isSnapshot === true && S_src.S);
+  const rawS = isSnapIn ? S_src.S : (S_src || (typeof S !== 'undefined' ? S : {}));
+  const cfg = cloneJson(rawS) || {};
+  if (o.over && typeof o.over === 'object') {
+    mergeObj(cfg, o.over);
+  }
+  delete cfg._ptState;
+
+  const rawSim = isSnapIn ? (S_src.SIM || {}) : (SIM_src || (typeof SIM !== 'undefined' ? SIM : {}) || {});
+  const simSlice = {};
+  const simKeys = [
+    'mrRefF', 'mrRefR', 'rcH_F', 'rcH_R',
+    'tireCalib', 'tireCalibF', 'tireCalibR', 'tireCalibEy', 'tireCalibEyF', 'tireCalibEyR',
+    'userTire', 'userTireF', 'userTireR'
+  ];
+  for (const k of simKeys) {
+    if (rawSim[k] !== undefined) simSlice[k] = cloneJson(rawSim[k]);
+  }
+  const pickMech = (m) => {
+    if (!m || typeof m !== 'object') return null;
+    const out = {};
+    if (typeof m.anti === 'number') out.anti = m.anti;
+    if (typeof m.rcH === 'number') out.rcH = m.rcH;
+    if (Array.isArray(m.svic)) out.svic = m.svic.slice(0, 3);
+    if (Array.isArray(m.cp)) out.cp = m.cp.slice(0, 3);
+    if (Array.isArray(m.wc)) out.wc = m.wc.slice(0, 3);
+    return out;
+  };
+  if (rawSim.mFR) simSlice.mFR = pickMech(rawSim.mFR);
+  if (rawSim.mRR) simSlice.mRR = pickMech(rawSim.mRR);
+  if (rawSim.swF && Array.isArray(rawSim.swF.rows)) simSlice.swF = { rows: cloneJson(rawSim.swF.rows) };
+  if (rawSim.swR && Array.isArray(rawSim.swR.rows)) simSlice.swR = { rows: cloneJson(rawSim.swR.rows) };
+
+  const ptMod = (typeof POWERTRAIN !== 'undefined' && POWERTRAIN) ? POWERTRAIN : null;
+  const ptSpecRaw = o.ptSpec || (isSnapIn ? S_src.ptSpec : null) || cfg._ptSpec || (ptMod && ptMod.spec) || null;
+  const ptSpec = ptSpecRaw ? cloneJson(ptSpecRaw) : null;
+  const ptStateRaw = o.ptState || (isSnapIn ? S_src.ptState : null) || null;
+  const ptState = ptStateRaw ? cloneJson(ptStateRaw) : null;
+  if (ptSpec) cfg._ptSpec = ptSpec;
+
+  const mrF = Math.abs(simSlice.mrRefF || (cfg.front && cfg.front.mr) || 0.75);
+  const mrR = Math.abs(simSlice.mrRefR || (cfg.rear && cfg.rear.mr) || 0.78);
+  const calcArbNm = (axleState, mr) => {
+    if (!axleState || !axleState.arb || !(axleState.arb.d > 0)) return 0;
+    if (cfg.arbModel === 'legacy') return axleState.arb.d ** 4 * 0.05;
+    const fn = (typeof arbRate === 'function') ? arbRate : VehicleDynamics15DOF._arbRateInline;
+    try {
+      const r = fn(mr, axleState);
+      return (r && isFinite(r.k) && r.k > 0) ? r.k * 1000.0 : 0;
+    } catch (e) { return axleState.arb.d ** 4 * 0.05; }
+  };
+  const mVal = Math.max(150, cfg.mTotal || 1000);
+  const wbMm = Number(cfg.wb) || 0;
+  let inertia = (isSnapIn && S_src.derived) ? cloneJson(S_src.derived.inertia) : null;
+  if (!inertia && typeof fsaeMassProps === 'function' && Math.abs(mVal - 235) <= 1.5 && Math.abs(wbMm - 1550) <= 5) {
+    const mp = fsaeMassProps();
+    inertia = { Ixx: mp.Ixx, Iyy: mp.Iyy, Izz: mp.Izz, src: 'inventory:fsae' };
+  }
+  const launchProf = (cfg.launchActive === true)
+    ? cloneJson(cfg.launchCfg || (typeof LAUNCH_MODES !== 'undefined' ? (LAUNCH_MODES[cfg.launchMode || 'f1_clutch_launch'] || null) : null))
+    : null;
+  const roadIso = (cfg.road === 'iso') ? (cfg.roadCls || 'A') : null;
+  const baseEnv = (isSnapIn && S_src.envDefaults) ? S_src.envDefaults : {};
+  return {
+    _isSnapshot: true,
+    schemaVersion: 1,
+    S: cfg,
+    SIM: simSlice,
+    ptSpec,
+    ptState,
+    derived: {
+      kArbF: calcArbNm(cfg.front, mrF),
+      kArbR: calcArbNm(cfg.rear, mrR),
+      inertia,
+      launchProf,
+      roadIso
+    },
+    envDefaults: {
+      mu: (o.mu !== undefined) ? o.mu
+        : (baseEnv.mu !== undefined ? baseEnv.mu
+          : ((typeof CIRCUIT_STAGE !== 'undefined' && typeof CIRCUIT_STAGE.mu === 'number' && isFinite(CIRCUIT_STAGE.mu)) ? CIRCUIT_STAGE.mu : null)),
+      roadIso: (o.roadIso !== undefined) ? o.roadIso : (baseEnv.roadIso !== undefined ? baseEnv.roadIso : roadIso),
+      liveTuning: o.liveTuning ? cloneJson(o.liveTuning) : (baseEnv.liveTuning ? cloneJson(baseEnv.liveTuning) : null)
+    }
+  };
+}
+VehicleDynamics15DOF.compileSnapshot = compileVehicleSnapshot;
+if (typeof globalThis !== 'undefined') {
+  globalThis.VehicleDynamics15DOF = VehicleDynamics15DOF;
+  globalThis.UniversalAutoPilot = UniversalAutoPilot;
+  globalThis.WHEEL_IDX = WHEEL_IDX;
+  globalThis.applyWallCollision = applyWallCollision;
+  globalThis.stageRoadIso = stageRoadIso;
+  globalThis.compileVehicleSnapshot = compileVehicleSnapshot;
+}
+if (typeof window !== 'undefined') {
+  window.compileVehicleSnapshot = compileVehicleSnapshot;
+}
+if (typeof globalThis !== "undefined" && this !== globalThis) Object.assign(globalThis, { /* @esm-globals */ UniversalAutoPilot, WHEEL_IDX, applyWallCollision, stageRoadIso, VehicleDynamics15DOF, compileVehicleSnapshot });

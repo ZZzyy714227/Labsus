@@ -23,11 +23,12 @@ const RIDE_BENCH = (function () {
       : (typeof window !== 'undefined' ? window.VehicleDynamics15DOF : null);
   }
 
-  /** 浅克隆 S（只深拷两轴）：构造器只读 S_config，克隆后改刚度/阻尼不会污染界面状态 */
-  function cloneS(over) {
-    const c = Object.assign({}, S);
-    c.front = Object.assign({}, S.front);
-    c.rear = Object.assign({}, S.rear);
+  /** 浅克隆配置（只深拷两轴）：构造器只读配置，克隆后改刚度/阻尼不会污染界面状态 */
+  function cloneS(over, baseS) {
+    const srcS = baseS || (typeof S !== 'undefined' ? S : {});
+    const c = Object.assign({}, srcS);
+    c.front = Object.assign({}, srcS.front);
+    c.rear = Object.assign({}, srcS.rear);
     if (over) {
       if (over.zeroDamping) {
         c.front.cB = 0; c.front.cR = 0; c.rear.cB = 0; c.rear.cR = 0;
@@ -47,10 +48,28 @@ const RIDE_BENCH = (function () {
     return { grade: 0, bumpNoise: 0, rig: { FL: a[0], FR: a[1], RL: a[2], RR: a[3] } };
   }
 
-  function makeCar(over) {
+  function makeCar(over, opts) {
     const Ctor = V();
     if (!Ctor) throw new Error('RIDE_BENCH: VehicleDynamics15DOF 未加载');
-    return new Ctor(cloneS(over), (typeof SIM !== 'undefined' ? SIM : {}), 0);
+    const o = opts || {};
+    const base = o.snapshot || o.S || (typeof S !== 'undefined' ? S : {});
+    const simBase = o.SIM || (typeof SIM !== 'undefined' ? SIM : {});
+    if (base && base._isSnapshot === true) {
+      if (!over) return new Ctor(base, 0);
+      if (typeof Ctor.compileSnapshot === 'function') {
+        const bs = base.S || {};
+        const f0 = Object.assign({}, bs.front);
+        const r0 = Object.assign({}, bs.rear);
+        if (over.zeroDamping) { f0.cB = 0; f0.cR = 0; r0.cB = 0; r0.cR = 0; }
+        if (over.kS_scale) { f0.kS *= over.kS_scale; r0.kS *= over.kS_scale; }
+        if (over.cR_scale) { f0.cR *= over.cR_scale; r0.cR *= over.cR_scale; }
+        const ov = { front: f0, rear: r0 };
+        if (over.mTotal_scale) ov.mTotal = bs.mTotal * over.mTotal_scale;
+        return new Ctor(Ctor.compileSnapshot(base, simBase, { over: ov }), 0);
+      }
+      return new Ctor(cloneS(over, base.S), base.SIM || simBase, 0);
+    }
+    return new Ctor(cloneS(over, base), simBase, 0);
   }
 
   /** 静平衡：平路跑到稳态（初值按静载预压缩，通常 0.6 s 足够） */
@@ -83,7 +102,7 @@ const RIDE_BENCH = (function () {
     const settleSecs = o.settleSecs === undefined ? 0.6 : o.settleSecs;
     const dur = o.dur === undefined ? 3.0 : o.dur;
 
-    const car = makeCar(o.over);
+    const car = makeCar(o.over, o);
     settle(car, settleSecs, dt);
     const z0 = car.state.Z;
 
@@ -143,7 +162,7 @@ const RIDE_BENCH = (function () {
     const settleSecs = o.settleSecs === undefined ? 0.6 : o.settleSecs;
     const cycles = o.cycles === undefined ? 6 : o.cycles;   // 每点至少 6 个周期
 
-    const car0 = makeCar(o.over);
+    const car0 = makeCar(o.over, o);
     settle(car0, settleSecs, dt);
 
     const pts = [];
@@ -151,7 +170,7 @@ const RIDE_BENCH = (function () {
       /* ⚠ 每个频点**重建并静平衡**：高 Q 系统（零阻尼时 Q≈64）时间常数可达数秒，
          沿用同一辆车会让上一点的余振污染下一点，测出的"峰值"其实是扫频顺序的假象
          （2026-11-19 实测：假峰 4.45 Hz vs 真值 5.2 Hz）。 */
-      const car = makeCar(o.over);
+      const car = makeCar(o.over, o);
       settle(car, settleSecs, dt);
       const z0 = car.state.Z;
       const secs = Math.max(1.0, cycles / f);
@@ -226,7 +245,7 @@ const RIDE_BENCH = (function () {
     const dur = o.dur === undefined ? 2.0 : o.dur;
     const single = !!o.singleWheel;               // true ⇒ 只激励 FL（看轮跳），false ⇒ 四轮（看车身）
 
-    const car = makeCar(o.over);
+    const car = makeCar(o.over, o);
     settle(car, settleSecs, dt);
     const z0 = car.state.Z;
     const zw0 = {};
@@ -335,7 +354,7 @@ const RIDE_BENCH = (function () {
     const speed = o.speedMs === undefined ? 16.7 : o.speedMs;   // 60 km/h
     const seed = o.seed === undefined ? 20261119 : o.seed;
 
-    const car = makeCar(o.over);
+    const car = makeCar(o.over, o);
     settle(car, 0.6, dt);
     const z0 = car.state.Z;
     const prof = isoRoadProfile(cls, seed, o.harmonics);
@@ -396,7 +415,7 @@ const RIDE_BENCH = (function () {
     const o = opts || {};
     const dt = o.dt || 0.001;
     const dur = o.dur === undefined ? 4.0 : o.dur;
-    const car = makeCar(o.over);
+    const car = makeCar(o.over, o);
     settle(car, o.settleSecs === undefined ? 0.6 : o.settleSecs, dt);
     const z0 = car.state.Z;
     car.state.w = (o.w0 === undefined ? 0.05 : o.w0);   // m/s 纯垂向初速
@@ -432,7 +451,9 @@ const RIDE_BENCH = (function () {
     else if (test === 'random') r = runRandom(opts);
     else if (test === 'freedecay') r = runFreeDecay(opts);
     else throw new Error('RIDE_BENCH.run: 未知测试 ' + test);
-    r.preset = (typeof S !== 'undefined' && S.vehicleType) || '?';
+    r.preset = (opts && opts.snapshot && opts.snapshot.S && opts.snapshot.S.vehicleType)
+      || (opts && opts.S && opts.S.vehicleType)
+      || (typeof S !== 'undefined' && S.vehicleType) || '?';
     r.at = new Date().toISOString();
     RIDE_BENCH.last = r;
     return r;
@@ -481,4 +502,6 @@ const RIDE_BENCH = (function () {
   };
 })();
 
+if (typeof globalThis !== 'undefined') globalThis.RIDE_BENCH = RIDE_BENCH;
 if (typeof window !== 'undefined') window.RIDE_BENCH = RIDE_BENCH;
+if (typeof globalThis !== "undefined" && this !== globalThis) Object.assign(globalThis, { /* @esm-globals */ RIDE_BENCH });

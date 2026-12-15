@@ -691,3 +691,4 @@ function renderTelemetryLogCanvas() {
   }
 }
 
+if (typeof globalThis !== "undefined" && this !== globalThis) Object.assign(globalThis, { /* @esm-globals */ LapTelemetryRecorder, TELEMETRY_LOG_STATE, openCircuitTelemetryLogModal, closeCircuitTelemetryLogModal, toggleCircuitTelemetryLog, handleTelemetryCanvasMouseMove, handleTelemetryCanvasMouseLeave, exportTelemetryCSV, renderTelemetryLogCanvas });

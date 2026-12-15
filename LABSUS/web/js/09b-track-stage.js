@@ -484,3 +484,4 @@ window.addEventListener("keydown",e=>{
 });
 
 /* ================================ 15. 初始化与启动 ================================ */
+if (typeof globalThis !== "undefined" && this !== globalThis) Object.assign(globalThis, { /* @esm-globals */ STAGE, STAGE_CAMS, STAGE_CAM_OFF, _stageOpenSetup, _stageCloseSetup, _stageBuild, drawStageSetupPreview, trackStageRun, _stageUpdateModel, _stageSize, _stageOpen, stageCam, stageTick, drawStage, drawStageTelemetry, buildTrackPanel, buildTrackTelemetry });

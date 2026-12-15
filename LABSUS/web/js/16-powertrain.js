@@ -11,7 +11,32 @@
    ===================================================================== */
 "use strict";
 const POWERTRAIN = {
+  isGlobalInstance: true,
   spec: null, state: null, customs: {},
+  /** Create an isolated, instance-scoped powertrain engine without touching global POWERTRAIN.spec/state. */
+  create(spec, initState) {
+    const inst = Object.create(this);
+    inst.isGlobalInstance = false;
+    inst.customs = {};
+    inst.spec = null;
+    inst.state = null;
+    const targetSpec = spec || (this.spec ? JSON.parse(JSON.stringify(this.spec)) : this.defaultSpec());
+    const v = inst.setSpec(targetSpec);
+    if (!v || !v.ok) {
+      // Fall back to cloning validated defaults if caller supplied a partial synthetic spec,
+      // while keeping raw spec fields intact when validate throws no structural error.
+      if (targetSpec && typeof targetSpec === "object") {
+        inst.spec = JSON.parse(JSON.stringify(targetSpec));
+        inst.resetState();
+      } else {
+        inst.setSpec(this.defaultSpec());
+      }
+    }
+    if (initState && typeof initState === "object") {
+      inst.state = Object.assign(inst.state || {}, JSON.parse(JSON.stringify(initState)));
+    }
+    return inst;
+  },
   defaultSpec() {
     return {
       architecture: "ice", drive: "awd_fixed", splitFront: 0.2,
@@ -99,7 +124,7 @@ const POWERTRAIN = {
        我们自己写档位规格时 `PERF._applying === true`，不会误判成用户自定义；
        外部调用（工坊选预设/应用草稿）则把档位标记为「自定义」。 */
     try {
-      if (typeof PERF !== 'undefined' && PERF && PERF._applying !== true &&
+      if (this.isGlobalInstance && typeof PERF !== 'undefined' && PERF && PERF._applying !== true &&
           typeof PERF.onPowerChanged === 'function') PERF.onPowerChanged(this.spec);
     } catch (e) { /* PERF 尚未定义（本文件头部 setSpec(defaultSpec) 初始化）：忽略 */ }
     return v;
@@ -875,9 +900,14 @@ const POWERTRAIN_PRESETS = {
   }
 };
 
+if (typeof globalThis !== "undefined") {
+  globalThis.POWERTRAIN = POWERTRAIN;
+  globalThis.POWERTRAIN_PRESETS = POWERTRAIN_PRESETS;
+}
 if (typeof window !== "undefined") {
   window.POWERTRAIN = POWERTRAIN;
   window.POWERTRAIN_PRESETS = POWERTRAIN_PRESETS;   // F-61：导出与定义同文件
 }
 POWERTRAIN.setSpec(POWERTRAIN.defaultSpec());
 
+if (typeof globalThis !== "undefined" && this !== globalThis) Object.assign(globalThis, { /* @esm-globals */ POWERTRAIN, POWERTRAIN_PRESETS });

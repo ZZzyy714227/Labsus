@@ -731,3 +731,4 @@ function trackCSV(){
   a.href=URL.createObjectURL(new Blob([csv],{type:"text/csv"}));
   a.download="labsus_telemetry_"+TRK.preset+".csv";a.click();
 }
+if (typeof globalThis !== "undefined" && this !== globalThis) Object.assign(globalThis, { /* @esm-globals */ TPHYS, TRK, TRACK_PRESETS, trackPayload, trackFlagsNote, trackExit, applyTrackFrame, trackStep, fitTopViewToTrack, drawTrackOverlay, renderTrackTelemetry, syncTrackUI, setTrkStatus, trackCSV });

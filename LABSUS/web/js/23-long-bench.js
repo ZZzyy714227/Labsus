@@ -16,6 +16,19 @@
     return (typeof SIM !== "undefined") ? SIM : undefined;
   }
 
+  function buildBenchInput(o) {
+    const snapIn = (o && o.snapshot && o.snapshot._isSnapshot === true) ? o.snapshot
+      : ((o && o.S && o.S['_isSnapshot'] === true) ? o.S : null);
+    const simArg = (o && o.SIM) || (snapIn && snapIn.SIM) || simRef();
+    if (snapIn && typeof VehicleDynamics15DOF.compileSnapshot === "function") {
+      const compiled = VehicleDynamics15DOF.compileSnapshot(snapIn, simArg, { over: { pitchInertia: true } });
+      return { ctorArg: compiled, simArg: undefined, isSnap: true, cfg: compiled.S };
+    }
+    const baseCfg = (o && o.S) || (typeof S !== "undefined" ? S : {});
+    const localCfg = Object.assign({}, baseCfg, { pitchInertia: true });
+    return { ctorArg: localCfg, simArg: simArg, isSnap: false, cfg: localCfg };
+  }
+
   function settleEngine(eng, dt, secs) {
     const n = Math.round((secs || 0.25) / dt);
     for (let i = 0; i < n; i++) {
@@ -33,26 +46,26 @@
     const maxSecs = o.maxSecs || 12.0;
     const throttle = o.throttle != null ? o.throttle : 1.0;
 
-    const prevPitch = S.pitchInertia;
-    S.pitchInertia = true;
-    try {
-      const eng = new VehicleDynamics15DOF(S, simRef(), 0.5);
-      settleEngine(eng, dt, 0.25);
+    const inp = buildBenchInput(o);
+    const eng = inp.isSnap
+      ? new VehicleDynamics15DOF(inp.ctorArg, 0.5)
+      : new VehicleDynamics15DOF(inp.ctorArg, inp.simArg, 0.5);
+    settleEngine(eng, dt, 0.25);
 
-      const y0 = eng.state.Y;
-      const u0 = eng.state.u;
-      const fzF0 = eng.telemetry ? (eng.telemetry.Fz.FL + eng.telemetry.Fz.FR) : (S.mTotal * G * 0.5);
-      const maxSteps = Math.round(maxSecs / dt);
-      const stride = Math.max(1, Math.round(0.05 / dt));
-      const trace = [];
+    const y0 = eng.state.Y;
+    const u0 = eng.state.u;
+    const fzF0 = eng.telemetry ? (eng.telemetry.Fz.FL + eng.telemetry.Fz.FR) : ((inp.cfg.mTotal || 1000) * G * 0.5);
+    const maxSteps = Math.round(maxSecs / dt);
+    const stride = Math.max(1, Math.round(0.05 / dt));
+    const trace = [];
 
-      let peakAxG = 0, maxSquatDeg = 0, minFzFrontN = Infinity, maxFzRearN = 0;
-      let tEnd = 0, reached = false;
+    let peakAxG = 0, maxSquatDeg = 0, minFzFrontN = Infinity, maxFzRearN = 0;
+    let tEnd = 0, reached = false;
 
-      for (let i = 0; i < maxSteps; i++) {
-        eng.step({ throttle: throttle, brake: 0, steer: 0, drs: false }, ENV_FLAT, dt);
-        tEnd = (i + 1) * dt;
-        const dist = eng.state.Y - y0;
+    for (let i = 0; i < maxSteps; i++) {
+      eng.step({ throttle: throttle, brake: 0, steer: 0, drs: false }, ENV_FLAT, dt);
+      tEnd = (i + 1) * dt;
+      const dist = eng.state.Y - y0;
         const tel = eng.telemetry || {};
         const pitchDeg = (eng.state.theta || 0) * 180 / Math.PI;
         const fz = tel.Fz || { FL: 0, FR: 0, RL: 0, RR: 0 };
@@ -89,11 +102,8 @@
         maxFzRearN: Number(maxFzRearN.toFixed(1)),
         trace: trace,
       };
-      _lastResult = res;
-      return res;
-    } finally {
-      S.pitchInertia = prevPitch;
-    }
+    _lastResult = res;
+    return res;
   }
 
   function brakeTest(opts) {
@@ -101,23 +111,23 @@
     if (typeof VehicleDynamics15DOF !== "function") {
       throw new Error("LONG_BENCH.brakeTest requires VehicleDynamics15DOF");
     }
+    const inp = buildBenchInput(o);
     const vStartKmh = Math.max(20, o.vStartKmh || 100);
     const pedal = Math.max(0.05, Math.min(1.0, o.pedal != null ? o.pedal : 0.95));
-    const brakeBias = Math.max(0.3, Math.min(0.9, o.brakeBias != null ? o.brakeBias : (S.brkF || 0.62)));
+    const brakeBias = Math.max(0.3, Math.min(0.9, o.brakeBias != null ? o.brakeBias : (inp.cfg.brkF || 0.62)));
     const dt = o.dt || (1 / 240);
     const maxSecs = o.maxSecs || 8.0;
 
-    const prevPitch = S.pitchInertia;
-    S.pitchInertia = true;
-    try {
-      const eng = new VehicleDynamics15DOF(S, simRef(), vStartKmh / 3.6);
-      settleEngine(eng, dt, 0.25);
+    const eng = inp.isSnap
+      ? new VehicleDynamics15DOF(inp.ctorArg, vStartKmh / 3.6)
+      : new VehicleDynamics15DOF(inp.ctorArg, inp.simArg, vStartKmh / 3.6);
+    settleEngine(eng, dt, 0.25);
 
-      const y0 = eng.state.Y;
-      const uStart = eng.state.u;
-      const maxSteps = Math.round(maxSecs / dt);
-      const stride = Math.max(1, Math.round(0.05 / dt));
-      const trace = [];
+    const y0 = eng.state.Y;
+    const uStart = eng.state.u;
+    const maxSteps = Math.round(maxSecs / dt);
+    const stride = Math.max(1, Math.round(0.05 / dt));
+    const trace = [];
 
       let peakDecelG = 0, maxDiveDeg = 0, maxFzFrontN = 0, minFzRearN = Infinity;
       let lockupFront = false, lockupRear = false, firstLockup = null;
@@ -183,11 +193,8 @@
         minKappaR: Number(minKappaR.toFixed(3)),
         trace: trace,
       };
-      _lastResult = res;
-      return res;
-    } finally {
-      S.pitchInertia = prevPitch;
-    }
+    _lastResult = res;
+    return res;
   }
 
   function brakeBiasSweep(opts) {
@@ -196,6 +203,9 @@
       ? o.biases
       : [0.50, 0.55, 0.60, 0.65, 0.70, 0.75];
     const points = biases.map(b => brakeTest({
+      snapshot: o.snapshot,
+      S: o.S,
+      SIM: o.SIM,
       vStartKmh: o.vStartKmh || 100,
       pedal: o.pedal != null ? o.pedal : 0.95,
       brakeBias: b,

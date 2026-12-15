@@ -422,3 +422,4 @@ const STAGE_SHARED = {
   }
 };
 window.STAGE_SHARED = STAGE_SHARED;
+if (typeof globalThis !== "undefined" && this !== globalThis) Object.assign(globalThis, { /* @esm-globals */ buildShanghaiCircuit, paintStageError, STAGE_SHARED });

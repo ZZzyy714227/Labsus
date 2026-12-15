@@ -713,3 +713,4 @@ function renderCircuitScene(st, tel, ctrl) {
   }
 }
 
+if (typeof globalThis !== "undefined" && this !== globalThis) Object.assign(globalThis, { /* @esm-globals */ renderCircuitScene });
